@@ -158,7 +158,8 @@ class BrowserBridge:
             if action=='settings':
                 config=normalize_routes(args.get('routes'))
                 names=self.ui(lambda:list(self.app.printer_names))
-                if any(p and p not in names for p in config.get('deliveryPrinters',{}).values()): raise ValueError('Принтер доставки не установлен')
+                delivery_names=[printer for value in config.get('deliveryPrinters',{}).values() for printer in ([value] if isinstance(value,str) else value)]
+                if any(printer and printer not in names for printer in delivery_names): raise ValueError('Принтер доставки не установлен')
                 if any(s['printer'] and s['printer'] not in names for s in config.get('slots',config['routes'])): raise ValueError('Выбранный принтер не установлен')
                 printer=args.get('printer')
                 if printer not in names: raise ValueError('Выберите принтер Windows')

@@ -20,6 +20,30 @@ class BrowserBridgeTests(unittest.TestCase):
         bridge=BrowserBridge(app);bridge.ui=lambda fn:fn()
         return bridge,items
 
+    def test_settings_accept_delivery_lists_and_legacy_names_and_preserve_empty_slots(self):
+        import threading
+        with tempfile.TemporaryDirectory() as folder:
+            bridge,_=self.setup_bridge(folder)
+            app=bridge.app;app.operation_lock=threading.Lock()
+            app.printer_names=['Test printer','Second printer']
+            app.store_routes=Mock(return_value=True);app.printer=Mock();app.save=Mock()
+            for value in ('Test printer',['Test printer'],['Test printer','Second printer']):
+                config={'enabled':True,'slots':[{'printer':'Test printer','skus':['A']},{'printer':'','skus':[]}],
+                        'deliveryPrinters':{'yandex':value,'cdek':['Test printer']}}
+                result=bridge.execute('settings',{'printer':'Test printer','routes':config})
+                self.assertIn('сохранены',result['message'])
+                stored=app.store_routes.call_args.args[0]
+                self.assertEqual(stored['deliveryPrinters']['yandex'],value)
+                self.assertEqual(stored['slots'][1],{'printer':'','skus':[]})
+            app.store_routes.reset_mock();app.save.reset_mock()
+            config['deliveryPrinters']['yandex']=['Test printer','Not installed']
+            with self.assertRaisesRegex(ValueError,'Принтер доставки не установлен'):
+                bridge.execute('settings',{'printer':'Test printer','routes':config})
+            app.store_routes.assert_not_called();app.save.assert_not_called()
+            self.assertFalse(app.operation_lock.locked())
+            self.assertFalse((Path(folder)/'state.json').exists())
+            bridge.worker.prepare.assert_not_called()
+
     def test_plan_deduplicates_and_never_prepares_or_prints(self):
         with tempfile.TemporaryDirectory() as folder:
             bridge,items=self.setup_bridge(folder)
