@@ -6,7 +6,7 @@ const digest = value => createHash('sha256').update(value).digest();
 const same = (a, b) => timingSafeEqual(digest(a), digest(b));
 
 export async function hashPassword(password) {
-  if (typeof password !== 'string' || password.length < 16 || password.length > 256) throw new Error('Пароль должен содержать от 16 до 256 символов');
+  if (typeof password !== 'string' || password.length < 6 || password.length > 256) throw new Error('Пароль должен содержать от 6 до 256 символов');
   const salt = randomBytes(16).toString('hex');
   const key = await scrypt(password, salt, 64);
   return `scrypt$${salt}$${key.toString('hex')}`;

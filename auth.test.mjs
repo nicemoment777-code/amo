@@ -94,3 +94,13 @@ test('preconnected installer is private and missing bundle has no public fallbac
  const response=await request('/api/printing/installer',{headers:{Cookie:cookie}});
  assert.equal(response.status,503);assert.equal(response.headers.get('cache-control'),'no-store');
 });
+
+
+test('owner-selected six-character password survives hashing and login',async()=>{
+  const chosen='482609',encoded=await hashPassword(chosen);
+  const auth=createAuth({...config,DASHBOARD_PASSWORD_HASH:encoded});
+  const req={headers:{},socket:{remoteAddress:'127.0.0.1'}};
+  assert.equal((await auth.login(req,{username:'admin',password:chosen})).status,200);
+  assert.equal((await auth.login(req,{username:'admin',password:'wrong!'})).status,401);
+  await assert.rejects(hashPassword('short'));
+});
