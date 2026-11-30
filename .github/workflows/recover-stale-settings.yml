@@ -1,0 +1,56 @@
+name: Inspect or recover stale printer settings
+on:
+  workflow_dispatch:
+    inputs:
+      recover:
+        type: boolean
+        default: false
+permissions:
+  contents: read
+concurrency:
+  group: production-deploy
+  cancel-in-progress: false
+jobs:
+  inspect:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - run: sudo apt-get update -qq && sudo apt-get install -y -qq sshpass
+      - name: Inspect safe command metadata
+        env:
+          SSHPASS: ${{ secrets.VPS_SSH_PASSWORD }}
+          HOST: ${{ secrets.VPS_SSH_HOST }}
+          SSH_USER: ${{ secrets.VPS_SSH_USER }}
+          KNOWN_HOSTS: ${{ secrets.VPS_SSH_KNOWN_HOSTS }}
+          RECOVER: ${{ inputs.recover }}
+        shell: bash
+        run: |
+          set -Eeuo pipefail
+          umask 077
+          printf '%s\n' "$KNOWN_HOSTS" > known_hosts
+          opts=(-o StrictHostKeyChecking=yes -o UserKnownHostsFile=known_hosts -o ConnectTimeout=20)
+          sshpass -e ssh "${opts[@]}" "$SSH_USER@$HOST" "RECOVER=$RECOVER node --input-type=module" <<'REMOTE'
+          import {readFile,writeFile,rename,chmod} from 'node:fs/promises';
+          import {execFileSync} from 'node:child_process';
+          const file='/var/lib/amo/browser-commands.json';
+          const data=JSON.parse(await readFile(file,'utf8'));
+          const active=Object.values(data).filter(v=>['queued','running'].includes(v.status));
+          console.log(JSON.stringify({active:active.map(v=>({action:v.action,status:v.status,ageSeconds:Math.floor((Date.now()-v.at)/1000)}))}));
+          if(process.env.RECOVER!=='true')process.exit(0);
+          const safe=new Set(['settings','printers']);
+          if(active.some(v=>!safe.has(v.action)))throw Error('An unrelated or printing command is active; no recovery performed');
+          if(active.some(v=>Date.now()-v.at<120000))throw Error('A recent command is active; no recovery performed');
+          if(!active.length){console.log('NO_STALE_SETTINGS');process.exit(0);}
+          execFileSync('systemctl',['stop','amo.service'],{stdio:'pipe'});
+          try{
+            const latest=JSON.parse(await readFile(file,'utf8'));let changed=0;
+            for(const value of Object.values(latest)){
+              if(!['queued','running'].includes(value.status))continue;
+              if(!safe.has(value.action)||Date.now()-value.at<120000)throw Error('Queue changed; no recovery performed');
+              value.status='failed';value.finishedAt=Date.now();value.result={message:'Запрос прерван при обновлении модуля. Повторите сохранение настроек.'};delete value.args;changed++;
+            }
+            await writeFile(file+'.recovery-next',JSON.stringify(latest),{mode:0o600});await chmod(file+'.recovery-next',0o600);
+            execFileSync('chown',['amo:amo',file+'.recovery-next']);await rename(file+'.recovery-next',file);
+            console.log(JSON.stringify({recoveredSettings:changed,physicalPrints:0}));
+          }finally{execFileSync('systemctl',['start','amo.service'],{stdio:'pipe'});}
+          REMOTE
