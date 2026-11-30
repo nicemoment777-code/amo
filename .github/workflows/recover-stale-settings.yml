@@ -37,7 +37,7 @@ jobs:
           const active=Object.values(data).filter(v=>['queued','running'].includes(v.status));
           console.log(JSON.stringify({active:active.map(v=>({action:v.action,status:v.status,ageSeconds:Math.floor((Date.now()-v.at)/1000)}))}));
           if(process.env.RECOVER!=='true')process.exit(0);
-          const safe=new Set(['settings','printers']);
+          const safe=new Set(['settings','printers','plan']);
           if(active.some(v=>!safe.has(v.action)))throw Error('An unrelated or printing command is active; no recovery performed');
           if(active.some(v=>Date.now()-v.at<120000))throw Error('A recent command is active; no recovery performed');
           if(!active.length){console.log('NO_STALE_SETTINGS');process.exit(0);}
@@ -47,7 +47,7 @@ jobs:
             for(const value of Object.values(latest)){
               if(!['queued','running'].includes(value.status))continue;
               if(!safe.has(value.action)||Date.now()-value.at<120000)throw Error('Queue changed; no recovery performed');
-              value.status='failed';value.finishedAt=Date.now();value.result={message:'Запрос прерван при обновлении модуля. Повторите сохранение настроек.'};delete value.args;changed++;
+              value.status='failed';value.finishedAt=Date.now();value.result={message:'Запрос прерван при обновлении модуля. Повторите действие вручную.'};delete value.args;changed++;
             }
             await writeFile(file+'.recovery-next',JSON.stringify(latest),{mode:0o600});await chmod(file+'.recovery-next',0o600);
             execFileSync('chown',['amo:amo',file+'.recovery-next']);await rename(file+'.recovery-next',file);
