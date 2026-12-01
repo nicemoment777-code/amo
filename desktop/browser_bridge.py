@@ -202,5 +202,8 @@ class BrowserBridge:
             self.app.closing.wait(3)
 
     def start(self):
+        from local_identity import start_identity
+        try:self.identity=start_identity(self.worker,self.app.closing)
+        except OSError:self.identity=None
         threading.Thread(target=self.publish,daemon=True).start()
         threading.Thread(target=self.run,daemon=True).start()

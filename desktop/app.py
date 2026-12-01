@@ -659,14 +659,17 @@ class App:
             if not resume: set_auto_print(self.worker.DATA,True,enabled_from=enabled_from)
         except OSError:
             self.auto_print.set(auto_print_enabled(self.worker.DATA)); return self.note('Не удалось сохранить включение автоматической печати.')
-        self.running=True; self.auto_print.set(True); self.stop_event.clear(); self.save(); self.note('Автоматическая печать включена. Печатаются только заявки, созданные после включения. Интервал проверки выбирается рядом с переключателем.')
+        self.running=True; self.auto_print.set(True); self.stop_event.clear(); self.save(); self.note('Автоматическая печать включена. Печатаются только заявки, созданные после включения. Печать разрешена только при открытом кабинете на этом компьютере. Интервал проверки выбирается рядом с переключателем.')
         if '--panel-only' in sys.argv: return
         def loop():
+            last_check=float('-inf');previous_lease=None
             while not self.stop_event.is_set():
-                self.pass_once()
-                finished=time.monotonic()
-                while not self.stop_event.is_set() and time.monotonic()-finished<print_interval(self.worker.DATA):
-                    self.stop_event.wait(1)
+                try:lease=self.worker.browser_permission()
+                except Exception:lease=None
+                if lease!=previous_lease: last_check=float('-inf');previous_lease=lease
+                if lease and time.monotonic()-last_check>=print_interval(self.worker.DATA):
+                    self.pass_once();last_check=time.monotonic()
+                self.stop_event.wait(3)
         self.thread=threading.Thread(target=loop,daemon=True); self.thread.start()
     def change_interval(self,seconds):
         set_print_interval(self.worker.DATA,seconds)
@@ -689,7 +692,7 @@ class App:
             self.worker.PRINTER=self.config.get('printer','')
             with contextlib.redirect_stdout(io.StringIO()), self.worker.agent_lock(): result=self.worker.run_once()
             if result.get('paused'):
-                self.ui(lambda:self.note('Выключите и снова включите автопечать, чтобы установить начало новой очереди.' if result.get('requiresActivation') else 'Автоматическая печать выключена.'))
+                self.ui(lambda:self.note('Автопечать ждёт открытый кабинет на этом компьютере.' if result.get('browserInactive') else 'Выключите и снова включите автопечать, чтобы установить начало новой очереди.' if result.get('requiresActivation') else 'Автоматическая печать выключена.'))
             else:
                 self.ui(lambda:self.note(f"Проверено. Отправлено: {result['submitted']}; ожидают данных: {result['waiting']} (без этикетки: {result.get('missingLabels',0)}, без артикула: {result.get('missingArticles',0)})."))
         except SystemExit:
@@ -860,6 +863,7 @@ class App:
 
 def self_test():
     import ssl
+    from local_identity import identity_server
     ssl.create_default_context()  # Frozen payload must include its TLS resources.
     assert protect(protect(b'test-only'),decrypt=True)==b'test-only'
     assert (BASE/'ops'/'print-image.ps1').is_file()

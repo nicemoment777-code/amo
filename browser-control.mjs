@@ -43,10 +43,11 @@ export async function createBrowserControl(file, {now = Date.now} = {}) {
       const at=now(),args=body.action==='auto'&&body.args.enabled===true?{...body.args,enabledFrom:Math.ceil(at/1000)}:body.args;
       await save({...commands,[id]:{device:body.device,action:body.action,args,requestId:body.requestId,at,status:'queued'}}); return {id};
     }),
-    take: owner => serial(async()=>{
+    take: (owner,printingAllowed=true) => serial(async()=>{
       for (const [id,v] of Object.entries(commands)) {
         if (v.device!==owner || v.status!=='queued') continue;
         if (now()-v.at>120000) { await save({...commands,[id]:{...v,status:'expired'}}); continue; }
+        if(!printingAllowed&&['plan','print','auto'].includes(v.action)){await save({...commands,[id]:{...v,status:'failed',result:{message:'Кабинет закрыт или печать передана другому компьютеру'},finishedAt:now()}});continue;}
         // Persist BEFORE delivery. Ambiguous delivery is never repeated.
         await save({...commands,[id]:{...v,status:'running'}}); return {command:{id,action:v.action,args:v.args}};
       }

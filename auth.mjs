@@ -38,6 +38,8 @@ export function createAuth(env = process.env, {now = Date.now, lifetime = 12 * 6
   }
   return {
     enabled, origin,
+    sessionId(req){const key=sessionKey(req),value=sessions.get(key);return value&&value.expires>now()?key:null;},
+    sessionActive(key){const value=sessions.get(key);return !!(value&&value.expires>now());},
     session(req) {
       const key = sessionKey(req), value = sessions.get(key);
       if (!value || value.expires <= now()) { sessions.delete(key); return null; }

@@ -1,3 +1,4 @@
+import {createBrowserPresence} from './browser-presence.mjs';
 import http from 'node:http';
 import {labelDownload} from './label-download.mjs';
 import {browserPdf} from './browser-pdf.mjs';
@@ -21,12 +22,14 @@ async function readJson(req, limit) {
 
 export function createApp({sync, auth, webhookSecret, amocrm, printAgentHash = '', labelHosts = [], printDevices, browserControl, installerFile=new URL('./data/private/SnowbrickSetup.exe',import.meta.url)}) {
   const catalogs=new Map(),browserBatches=new Map();let preparingBrowser=false;
+  const presence=createBrowserPresence({sessionActive:key=>auth.sessionActive?auth.sessionActive(key):true});
+  const sessionId=req=>auth.sessionId?auth.sessionId(req):createHash('sha256').update(req.headers.cookie||'').digest('hex');
   const server = http.createServer(async (req, res) => {
     const json = (status, value) => { res.writeHead(status, {'Content-Type': 'application/json; charset=utf-8'}); res.end(JSON.stringify(value)); };
     const redirect = path => { res.writeHead(302, {Location: path}); res.end(); };
     res.setHeader('Cache-Control', 'no-store'); res.setHeader('X-Content-Type-Options', 'nosniff');
     res.setHeader('Referrer-Policy', 'no-referrer');
-    res.setHeader('Content-Security-Policy', "default-src 'self'; style-src 'self'; script-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'");
+    res.setHeader('Content-Security-Policy', "default-src 'self'; connect-src 'self' http://127.0.0.1:38971; style-src 'self'; script-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'");
     try {
       const path = new URL(req.url, 'http://localhost').pathname;
       async function sendLabel(id,prepare=false) {
@@ -72,7 +75,8 @@ export function createApp({sync, auth, webhookSecret, amocrm, printAgentHash = '
           if(!/^[a-f0-9]{32}$/.test(client||''))return json(409,{error:'Обновите модуль печати Windows'});
           const browserOwner=owner+':'+client;
 
-          if (req.method==='GET' && path.endsWith('/poll')) return json(200,await browserControl.take(browserOwner));
+          if(req.method==='GET'&&path.endsWith('/presence'))return json(200,presence.status(browserOwner));
+          if (req.method==='GET' && path.endsWith('/poll')) return json(200,await browserControl.take(browserOwner,presence.allows(browserOwner)));
           if (req.method==='POST' && path.endsWith('/snapshot')) return json(200,browserControl.publish(browserOwner,await readJson(req,8e6)));
           if (req.method==='POST' && path.endsWith('/result')) return json(200,await browserControl.finish(browserOwner,await readJson(req,100000)));
           return json(405,{error:'Недопустимое действие'});
@@ -87,6 +91,7 @@ export function createApp({sync, auth, webhookSecret, amocrm, printAgentHash = '
         }
         if (printDevices && req.method === 'POST' && ['/api/print-agent/claim', '/api/print-agent/complete'].includes(path)) {
           const body = await readJson(req, 1024);
+          if(path.endsWith('/claim')&&browserControl&&!presence.allows(owner+':'+req.headers['x-print-client']))return json(423,{error:'Печать приостановлена: откройте личный кабинет на этом компьютере.'});
           return json(200, path.endsWith('/claim') ? await printDevices.claim(body.id, owner) : await printDevices.complete(body.id, owner));
         }
         if (req.method !== 'GET') return json(405, {error: 'Требуется GET'});
@@ -118,7 +123,7 @@ export function createApp({sync, auth, webhookSecret, amocrm, printAgentHash = '
         return json(result.status, result.error ? {error: result.error} : {ok: true});
       }
       if (req.method === 'POST' && path === '/api/auth/logout') {
-        if (auth.enabled) res.setHeader('Set-Cookie', auth.logout(req));
+        if (auth.enabled){presence.releaseSession(sessionId(req));res.setHeader('Set-Cookie', auth.logout(req));}
         return json(200, {ok: true});
       }
       const session = auth.session(req);
@@ -134,6 +139,18 @@ export function createApp({sync, auth, webhookSecret, amocrm, printAgentHash = '
       if (auth.enabled && !session && !publicPaths.has(path)) {
         if (path.startsWith('/api/')) return json(401, {error: 'Войдите в аккаунт'});
         return redirect('/login');
+      }
+      if(browserControl&&path.startsWith('/api/browser/presence/')&&req.method==='POST'){
+        const body=await readJson(req,2048),key=sessionId(req);
+        if(path.endsWith('/acquire')){
+          if(!/^[a-f0-9]{32}$/.test(body.localClient||''))return json(409,{error:'Подключите модуль на этом компьютере'});
+          const local=browserControl.list().find(v=>v.online&&v.id.endsWith(':'+body.localClient));
+          if(!local)return json(409,{error:'Модуль этого компьютера не на связи. Обновите и запустите его.'});
+          return json(200,presence.acquire(key,body.client,local.id));
+        }
+        if(path.endsWith('/renew'))return json(200,presence.renew(key,body.client,body.lease));
+        if(path.endsWith('/release'))return json(200,presence.release(key,body.client,body.lease));
+        return json(404,{error:'Неизвестное действие браузера'});
       }
       if(req.method==='GET'&&path==='/api/printing/installer'){
         if(!auth.enabled||!session)return json(403,{error:'Войдите на сайт для скачивания персонального установщика'});
@@ -201,7 +218,11 @@ export function createApp({sync, auth, webhookSecret, amocrm, printAgentHash = '
         }
         if (req.method==='GET' && path==='/api/browser/devices') return json(200,{devices:browserControl.list()});
         if (req.method==='GET' && path==='/api/browser/snapshot') return json(200,browserControl.snapshot(new URL(req.url,'http://localhost').searchParams.get('device')));
-        if (req.method==='POST' && path==='/api/browser/command') return json(200,await browserControl.enqueue(await readJson(req,100000)));
+        if (req.method==='POST' && path==='/api/browser/command'){
+          const body=await readJson(req,100000);
+          if(['plan','print','auto'].includes(body.action)&&!presence.allowsPage(sessionId(req),req.headers['x-print-page'],req.headers['x-print-lease'],body.device))return json(423,{error:'Печать доступна только из активного кабинета на этом компьютере'});
+          return json(200,await browserControl.enqueue(body));
+        }
         const commandId=path.match(/^\/api\/browser\/command\/([a-f0-9]{40})$/)?.[1];
         if (req.method==='GET' && commandId) return json(200,browserControl.result(commandId));
         return json(404,{error:'Не найдено'});

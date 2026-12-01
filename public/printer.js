@@ -2,17 +2,43 @@ import {day,stamp,title,filterItems,matchesOrderNumber,articleCounts,orderedGrou
 const $=id=>document.getElementById(id);
 const printerIcon='<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><path d="M6 9V3h12v6M6 17H3V9h18v8h-3M6 14h12v7H6z"/><path d="M17 11h2"/></svg>';
 const copyIcon='<svg viewBox="0 0 20 24" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true"><path d="M5 6V2h12v16h-3M2 6h12v16H2z"/></svg>';
-let snapshot=null,devices=[],device=(localStorage.getItem('snowbrick-device')==='browser'?'':localStorage.getItem('snowbrick-device')||''),carrier='all',status='pending',query='',selected=new Set(),skuFilter=null,selection=true,range={from:Math.floor(Date.now()/1000)-172800,to:253402289999},busy=false,plan=null,hydratedDevice='',routesDraft=[];
+let snapshot=null,devices=[],device='',carrier='all',status='pending',query='',selected=new Set(),skuFilter=null,selection=true,range={from:Math.floor(Date.now()/1000)-172800,to:253402289999},busy=false,plan=null,hydratedDevice='',routesDraft=[];
 let visible=[],deliveryItems=[],allPeriod=[],cloud=null,cloudAt=0,cloudFrom=null,verified=false;
 let archiveMode=false;
 let archiveCatalog=[],archiveLoaded=false,archiveLoading=false,archiveHistory={printed:{},uncertain:{}};
+let localClient=null,browserLease=null,connectingLocal=false;
+const pageClient=crypto.randomUUID().replaceAll('-','');
+function activityStatus(text){$('browserActivityText').textContent=text;const active=browserLease?.active===true;$('activateHere').disabled=connectingLocal||active;$('activateHere').textContent=active?'Этот компьютер активен':'Печатать на этом компьютере';}
+async function connectLocal(){
+  if(connectingLocal)return;connectingLocal=true;activityStatus('Подключаем модуль этого компьютера…');
+  try{
+    const response=await fetch('http://127.0.0.1:38971/identity',{targetAddressSpace:'loopback',signal:AbortSignal.timeout(30000),cache:'no-store'});
+    if(!response.ok)throw Error('Нет ответа местного модуля');
+    const identity=await response.json();if(!/^[a-f0-9]{32}$/.test(identity.client||''))throw Error('Обновите модуль Windows');
+    localClient=identity.client;
+    browserLease=await api('presence/acquire',{client:pageClient,localClient});device=browserLease.device;
+    localStorage.setItem('snowbrick-device',device);await refresh(true);
+    activityStatus('Печать разрешена только на этом компьютере, пока открыт кабинет.');
+  }catch{browserLease=null;device='';activityStatus('Запустите обновлённый модуль на этом ПК и разрешите сайту локальный доступ. Другие компьютеры не выбираются автоматически.');}
+  finally{connectingLocal=false;activityStatus($('browserActivityText').textContent);renderDisabled();}
+}
+async function renewActivity(){
+  if(!browserLease?.lease)return;
+  try{const state=await api('presence/renew',{client:pageClient,lease:browserLease.lease});browserLease={...browserLease,...state};
+    activityStatus(state.active?'Печать разрешена на этом компьютере, пока открыт кабинет.':'Печать передана другому кабинету. Для возврата нажмите кнопку справа.');
+  }catch{browserLease.active=false;activityStatus('Нет подтверждения от сайта. Печать приостановлена.');}
+  renderDisabled();
+}
+addEventListener('pagehide',()=>{if(browserLease?.lease)navigator.sendBeacon('/api/browser/presence/release',new Blob([JSON.stringify({client:pageClient,lease:browserLease.lease})],{type:'application/json'}));});
+addEventListener('pageshow',event=>{if(event.persisted)connectLocal();});
 const online=()=>devices.find(v=>v.id===device)?.online===true;
 function node(tag,text,cls){const e=document.createElement(tag);if(text!==undefined)e.textContent=text;if(cls)e.className=cls;return e;}
 function notice(text,error=false){$('notice').textContent=text;$('notice').classList.toggle('error',error);$('settingsNotice').textContent=text;$('settingsNotice').classList.toggle('error',error);}
-async function api(path,body){const r=await fetch('/api/browser/'+path,{method:body?'POST':'GET',headers:body?{'Content-Type':'application/json'}:{},body:body?JSON.stringify(body):undefined});if(r.status===401){location.assign('/login');throw Error('Войдите на сайт');}const d=await r.json();if(!r.ok)throw Error(d.error||'Не удалось выполнить действие');return d;}
+async function api(path,body){const r=await fetch('/api/browser/'+path,{method:body?'POST':'GET',headers:body?{'Content-Type':'application/json','X-Print-Page':pageClient,'X-Print-Lease':browserLease?.lease||''}:{},body:body?JSON.stringify(body):undefined});if(r.status===401){location.assign('/login');throw Error('Войдите на сайт');}const d=await r.json();if(!r.ok)throw Error(d.error||'Не удалось выполнить действие');return d;}
 const sleep=ms=>new Promise(resolve=>setTimeout(resolve,ms));
 async function command(action,args={}){
   if(busy)throw Error('Дождитесь завершения текущего действия');
+  if(['plan','print','auto'].includes(action)&&!browserLease?.active)throw Error('Сначала подключите печать на этом компьютере');
   if(!online())throw Error('Выберите подключённый компьютер печати');
   busy=true;renderDisabled();notice(action==='plan'?'Проверяем этикетки и принтеры…':action==='print'?'Готовим и проверяем все этикетки. Затем отправляем на принтер…':'Выполняем действие на выбранном компьютере…');
   try{
@@ -31,12 +57,13 @@ function currentPeriod(){return range||{from:stamp($('historyStart').value),to:2
 function paint(el,colors){el.style.background=colors?.[0]||'#e4e8ef';el.style.color=colors?.[1]||'#111936';el.classList.toggle('multicolor',!!colors?.[0]?.startsWith('linear-gradient('));}
 function serviceBatch(service){return filterItems(snapshot?.items||[],{...currentPeriod(),query,skus:skuFilter,status,carrier:service});}
 function renderDisabled(){
-  const available=online()&&verified&&!snapshot?.busy;const printAvailable=device==='browser'?verified:available;
+  const available=online()&&verified&&!snapshot?.busy;const printAvailable=available&&browserLease?.active===true;
   for(const id of ['autoPrint','printInterval','printSelected','saveRoutes','archive','openArchive','startup','refreshPrinters'])$(id).disabled=busy||!available||(id==='printSelected'&&!visible.some(v=>selected.has(String(v.id))));
+  $('autoPrint').disabled=busy||!available||!browserLease?.active;
   $('refreshArticles').disabled=busy;$('refresh').disabled=busy;$('applyStart').disabled=busy;
   const unavailable=device==='browser'?(busy?'Подготовка PDF…':''):!online()?'Компьютер печати не на связи':busy||snapshot?.busy?'На компьютере выполняется другое действие':!verified?'Проверяем связь и историю печати':'';
   for(const [id,items] of [['printAll',visible],['printAllCdek',serviceBatch('cdek')],['printAllYandex',serviceBatch('yandex')]]){
-    const ready=items.filter(v=>v.hasLabel&&v.skus.length).length,reason=unavailable||(!ready?'В текущем списке нет готовых этикеток':'');
+    const ready=items.filter(v=>v.hasLabel&&v.skus.length).length,reason=(!browserLease?.active?'Кабинет не управляет печатью':unavailable)||(!ready?'В текущем списке нет готовых этикеток':'');
     $(id).disabled=!!reason;$(id).title=reason||`Печатать готовые этикетки с текущими фильтрами: ${ready}`;
   }
   for(const b of document.querySelectorAll('.printicon,.archive-group-print'))b.disabled=busy||!printAvailable;
@@ -51,9 +78,11 @@ async function refresh(force=false){
 async function refreshData(force=false){
   verified=false;renderDisabled();
   const data=await api('devices');devices=data.devices;
-  if(!devices.some(v=>v.id===device&&v.online))device=devices.find(v=>v.online)?.id||devices.find(v=>v.id===device)?.id||devices[0]?.id||'';
-  const selector=$('device');selector.replaceChildren();if(!devices.length){const empty=node('option','Установите и запустите модуль печати');empty.value='';selector.append(empty);}
-  for(const v of devices){const o=node('option',v.name+(v.online?' · на связи':' · не на связи'));o.value=v.id;selector.append(o);}selector.value=device;
+  device=localClient?(devices.find(v=>v.online&&v.id.endsWith(':'+localClient))?.id||''):'';
+  const selector=$('device');selector.replaceChildren();
+  const localDevices=devices.filter(v=>localClient&&v.id.endsWith(':'+localClient));
+  if(!localDevices.length){const empty=node('option','Подключите модуль на этом компьютере');empty.value='';selector.append(empty);}
+  for(const v of localDevices){const o=node('option',v.name+(v.online?' · этот компьютер':' · не на связи'));o.value=v.id;selector.append(o);}selector.value=device;
   let local=null;
   if(online())try{local=await api('snapshot?device='+encodeURIComponent(device));}catch{devices=devices.map(v=>v.id===device?{...v,online:false}:v);}
   const computer=devices.find(v=>v.id===device);
@@ -254,7 +283,7 @@ $('historyStart').onchange=$('applyStart').onclick;
 function searchOrders(){query=$('search').value.trim();carrier='all';skuFilter=null;range=null;render();}
 $('search').oninput=searchOrders;
 $('searchForm').onsubmit=e=>{e.preventDefault();searchOrders();};$('resetSearch').onclick=()=>{query='';$('search').value='';render();};
-$('device').onchange=action(async()=>{if(busy)throw Error('Дождитесь завершения действия');device=$('device').value;localStorage.setItem('snowbrick-device',device);snapshot=null;$('orders').replaceChildren();await refresh();});
+$('device').onchange=action(connectLocal);
 $('refresh').onclick=action(async()=>{if(online())await command('refresh');await refresh(true);});$('refreshArticles').onclick=action(async()=>{if(online())await command('articles');await refresh(true);});
 $('openPrintedArchive').onclick=action(openPrintedArchive);$('refreshPrintedArchive').onclick=action(openPrintedArchive);
 $('printedArchiveSearch').oninput=()=>renderPrintedArchive();
@@ -275,7 +304,8 @@ $('refreshPrinters').onclick=action(async()=>{await command('printers');fillSett
 $('startup').onchange=action(()=>command('startup',{enabled:$('startup').checked}));$('archive').onclick=action(()=>command('archive'));$('openArchive').onclick=action(()=>command('openArchive'));
 $('journalSearch').oninput=renderJournal;$('refreshJournal').onclick=action(async()=>{await refresh(true);renderJournal();});
 $('logout').onclick=action(async()=>{await fetch('/api/auth/logout',{method:'POST',headers:{'Content-Type':'application/json'},body:'{}'});location.assign('/login');});
-await refresh().catch(e=>notice(e.message,true));setInterval(()=>{if(!busy)refresh().catch(()=>notice('Нет связи с сайтом. Показаны сохранённые карточки.',true));},5000);
+$('activateHere').onclick=action(connectLocal);
+await refresh().catch(e=>notice(e.message,true));connectLocal();setInterval(renewActivity,10000);setInterval(()=>{if(!busy)refresh().catch(()=>notice('Нет связи с сайтом. Показаны сохранённые карточки.',true));},5000);
 
 async function prepareBrowserPdf(ids){
   busy=true;renderDisabled();notice('Сервер готовит PDF и проверяет штрихкоды…');

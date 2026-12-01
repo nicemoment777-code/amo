@@ -76,13 +76,24 @@ def check_printer(printer):
     if result.returncode or 'PRINTER_READY' not in result.stdout:
         raise PrinterUnavailableError('Назначенный принтер недоступен. Включите принтер, подключите USB и проверьте режим «Работать автономно» в Windows.')
 
+class BrowserInactiveError(RuntimeError): pass
+
+def browser_permission(expected=None):
+    try:status=json.loads(request('browser/presence'))
+    except Exception:raise BrowserInactiveError('Откройте личный кабинет на этом компьютере и разрешите подключение к модулю.') from None
+    if not status.get('active') or not status.get('lease') or (expected and expected!=status['lease']):
+        raise BrowserInactiveError('Печать приостановлена: кабинет закрыт или активен на другом компьютере.')
+    return status['lease']
+
 def prepare(item, for_print=False, variant=''):
+    lease=browser_permission() if for_print else None
     if for_print: check_printer(select_printer(item))
     from label_pdf import prepare_label
     source = DATA / f"label-{item['id']}-original.pdf"
     target = DATA / f"label-{item['id']}-print{variant}.pdf"
     source.write_bytes(load_pdf(archive_directory(),item,request))
     details = prepare_label(source, target, item['composition'], delivery_service=item.get('deliveryService'), package_weight=item.get('packageWeight'))
+    if lease:details['browserLease']=lease
     prefix = target.with_suffix('')
     subprocess.run([str(POPPLER), '-r', '203', '-singlefile', '-png', str(target), str(prefix)], check=True, capture_output=True)
     # Check that barcodes which are readable in the original remain readable.
@@ -111,6 +122,7 @@ def select_printer(item):
     return choose_printer(item,load_routes(DATA),PRINTER)
 
 def print_label(image, details, printer=None):
+    browser_permission(details.get('browserLease'))
     script = Path(os.environ.get('SNOWBRICK_PRINT_SCRIPT', str(ROOT/'ops'/'print-image.ps1')))
     result = subprocess.run(['powershell.exe', '-NoProfile', '-ExecutionPolicy','Bypass','-File', str(script), '-ImagePath',str(image),'-WidthMm',str(details['widthMm']),'-HeightMm',str(details['heightMm']),'-PrinterName',printer or PRINTER],capture_output=True,text=True,encoding='utf-8',errors='replace',creationflags=subprocess.CREATE_NO_WINDOW)
     if result.returncode or 'PRINT_SUBMITTED' not in result.stdout:
@@ -133,6 +145,10 @@ def run_once():
         summary={'at':datetime.now(timezone.utc).isoformat(),'submitted':0,'paused':True,'errors':[],'order':[]}
         print(json.dumps(summary,ensure_ascii=True))
         return summary
+    try:browser_permission()
+    except BrowserInactiveError:
+        summary={'at':datetime.now(timezone.utc).isoformat(),'submitted':0,'paused':True,'browserInactive':True,'errors':[],'order':[]}
+        print(json.dumps(summary));return summary
     scope=auto_print_scope(DATA)
     if scope is None:
         summary={'at':datetime.now(timezone.utc).isoformat(),'submitted':0,'paused':True,'requiresActivation':True,'errors':[],'order':[]}

@@ -9,14 +9,30 @@ from unittest.mock import patch
 from auto_print import auto_print_enabled, auto_print_scope, set_auto_print
 
 
-def worker(folder):
+def worker(folder,mock_browser=True):
     spec=importlib.util.spec_from_file_location('test_auto_worker',Path(__file__).with_name('print-agent.py'))
     module=importlib.util.module_from_spec(spec); spec.loader.exec_module(module)
     module.DATA=Path(folder)
+    if mock_browser:module.browser_permission=lambda expected=None: "test-lease"
     return module
 
 
 class AutoPrintTests(unittest.TestCase):
+    def test_browser_guard_blocks_background_before_state_claim_or_driver(self):
+        with tempfile.TemporaryDirectory() as folder:
+            w=worker(folder,mock_browser=False);set_auto_print(folder,True,enabled_from=1)
+            gate=(w.DATA/'auto-print.json').read_bytes()
+            w.request=lambda *_:b'{"active":false}'
+            with contextlib.redirect_stdout(io.StringIO()):result=w.run_once()
+            self.assertTrue(result['paused']);self.assertTrue(result['browserInactive'])
+            self.assertFalse((w.DATA/'state.json').exists());self.assertEqual((w.DATA/'auto-print.json').read_bytes(),gate)
+            with patch.object(w.subprocess,'run') as driver:
+                with self.assertRaises(w.BrowserInactiveError):w.print_label(None,{'browserLease':'old'})
+                driver.assert_not_called()
+            w.request=lambda *_:b'{"active":true,"lease":"new"}'
+            with self.assertRaises(w.BrowserInactiveError):w.browser_permission('old')
+            self.assertEqual(w.browser_permission('new'),'new')
+
     def test_missing_label_waits_and_prints_once_when_label_appears(self):
         with tempfile.TemporaryDirectory() as folder:
             w=worker(folder);set_auto_print(folder,True,enabled_from=1)
