@@ -58,7 +58,7 @@ function paint(el,colors){el.style.background=colors?.[0]||'#e4e8ef';el.style.co
 function serviceBatch(service){return filterItems(snapshot?.items||[],{...currentPeriod(),query,skus:skuFilter,status,carrier:service});}
 function renderDisabled(){
   const available=online()&&verified&&!snapshot?.busy;const printAvailable=available&&browserLease?.active===true;
-  for(const id of ['autoPrint','printInterval','printSelected','saveRoutes','archive','openArchive','startup','refreshPrinters'])$(id).disabled=busy||!available||(id==='printSelected'&&!visible.some(v=>selected.has(String(v.id))));
+  for(const id of ['autoPrint','printInterval','printSelected','saveRoutes','archive','openArchive','startup','refreshPrinters'])$(id).disabled=busy||!available||(id==='printSelected'&&(!browserLease?.active||!visible.some(v=>selected.has(String(v.id)))));
   $('autoPrint').disabled=busy||!available||!browserLease?.active;
   $('refreshArticles').disabled=busy;$('refresh').disabled=busy;$('applyStart').disabled=busy;
   const unavailable=device==='browser'?(busy?'Подготовка PDF…':''):!online()?'Компьютер печати не на связи':busy||snapshot?.busy?'На компьютере выполняется другое действие':!verified?'Проверяем связь и историю печати':'';
@@ -150,7 +150,7 @@ function render(){
   for(const b of $('carriers').querySelectorAll('button')){b.classList.toggle('active',carrier===b.dataset.carrier);b.setAttribute('aria-pressed',String(carrier===b.dataset.carrier));}
   visible=filtered.filter(v=>status==='all'||v.confirmed===(status==='printed'));
   $('selectionControls').hidden=!selection;$('selection').textContent=selection?'Завершить выбор':'Выбрать несколько';
-  $('printSelected').disabled=busy||!online()||!verified||!visible.some(v=>selected.has(String(v.id)));
+  $('printSelected').disabled=busy||!online()||!verified||!browserLease?.active||!visible.some(v=>selected.has(String(v.id)));
   $('printSelected').textContent=`Печать выбранных (${visible.filter(v=>selected.has(String(v.id))).length})`;
   const orders=$('orders');orders.replaceChildren();
   if(!visible.length)orders.append(node('div','Заявок по выбранным условиям нет.','empty'));
