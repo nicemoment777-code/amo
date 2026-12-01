@@ -61,10 +61,28 @@ class AutoPrintTests(unittest.TestCase):
             with patch.object(w.subprocess,'run',return_value=SimpleNamespace(returncode=0,stdout='PRINTER_READY')) as run:
                 w.check_printer('Assigned printer')
                 command=run.call_args.args[0]
-                self.assertIn('-CheckOnly',command);self.assertNotIn('-ImagePath',command)
+                self.assertIn('--check',command);self.assertNotIn('--print',command);self.assertTrue(command[0].endswith('PrintHelper.exe'))
             with patch.object(w.subprocess,'run',return_value=SimpleNamespace(returncode=1,stdout='')):
                 with self.assertRaises(w.PrinterUnavailableError):w.check_printer('Assigned printer')
             self.assertFalse((Path(folder)/'state.json').exists())
+
+    def test_exit_request_stops_after_current_label_without_changing_gate(self):
+        with tempfile.TemporaryDirectory() as folder:
+            w=worker(folder);set_auto_print(folder,True,enabled_from=1)
+            gate=(w.DATA/'auto-print.json').read_bytes();cancel=[False];sent=[]
+            w.cancel_requested=lambda:cancel[0];w.sync_history=lambda:None
+            items=[{'id':n,'createdAt':n,'composition':'(A)','hasLabel':True} for n in (1,2)]
+            def request(path,body=None):
+                if path.startswith('leads?'):return json.dumps({'items':items}).encode()
+                if path.startswith('item/'):return json.dumps(items[int(path.split('/')[1])-1]).encode()
+                return b'{"claimed":true}'
+            w.request=request;w.prepare=lambda *_args,**_kw:(None,None,{})
+            def driver(*_):sent.append(1);cancel[0]=True
+            w.print_label=driver
+            with contextlib.redirect_stdout(io.StringIO()):result=w.run_once()
+            self.assertEqual(sent,[1]);self.assertEqual(result['submitted'],1)
+            state=json.loads((w.DATA/'state.json').read_text());self.assertIn('2',state['pending']);self.assertFalse(state['uncertain'])
+            self.assertEqual((w.DATA/'auto-print.json').read_bytes(),gate)
 
     def test_timing_preserves_gate_and_history(self):
         from auto_print import print_interval,set_print_interval

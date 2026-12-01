@@ -38,14 +38,14 @@ try {
   }
   $taskSettingsPath = Join-Path $taskHome 'settings.json'
   $taskSettings = Get-Content -LiteralPath $taskSettingsPath -Raw | ConvertFrom-Json -AsHashtable
-  $taskSettings['startup'] = $true
+  $taskSettings['startup'] = $false
   [IO.File]::WriteAllText(($taskSettingsPath+'.web-agent.tmp'),($taskSettings | ConvertTo-Json -Depth 30),[Text.UTF8Encoding]::new($false))
   [IO.File]::Move(($taskSettingsPath+'.web-agent.tmp'),$taskSettingsPath,$true)
   $taskExe = Join-Path $taskDest 'SnowbrickPrinter.exe'
   $taskArguments = '--background-agent --profile-home "'+$taskHome+'" --printing-data "'+$taskData+'"'
   $taskStartup = '"'+$taskExe+'" '+$taskArguments
   New-Item -Path 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Run' -Force | Out-Null
-  New-ItemProperty -Path 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Run' -Name 'SnowbrickPrinter' -Value $taskStartup -PropertyType String -Force | Out-Null
+  Remove-ItemProperty -Path 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Run' -Name 'SnowbrickPrinter' -ErrorAction SilentlyContinue
   $taskProfileKey='HKCU:\Software\SnowbrickPrinter'
   New-Item -Path $taskProfileKey -Force | Out-Null
   New-ItemProperty -Path $taskProfileKey -Name 'ProfileHome' -Value $taskHome -PropertyType String -Force | Out-Null

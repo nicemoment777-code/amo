@@ -3,7 +3,7 @@ import os
 from pathlib import Path
 import unittest
 from unittest.mock import patch, MagicMock
-from urllib.request import ProxyHandler
+from urllib.request import ProxyHandler, HTTPSHandler
 
 
 class TransportTest(unittest.TestCase):
@@ -15,10 +15,11 @@ class TransportTest(unittest.TestCase):
         opener.open.return_value.__enter__.return_value.read.return_value=b'{}'
         with patch.dict(os.environ,{'PRINT_AGENT_TOKEN':'a'*43}), patch.object(worker,'browser_client_id',return_value='b'*32), patch.object(worker,'build_opener',return_value=opener) as build:
             self.assertEqual(worker.request('history'),b'{}')
-        proxy,redirect=build.call_args.args
+        proxy,redirect,https=build.call_args.args
         self.assertIsInstance(proxy,ProxyHandler)
         self.assertEqual(proxy.proxies,{})
         self.assertIsInstance(redirect,worker.NoRedirect)
+        self.assertIsInstance(https,HTTPSHandler)
         self.assertTrue(opener.open.call_args.args[0].full_url.startswith('https://snowbrick.ru/'))
 
 

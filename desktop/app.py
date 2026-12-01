@@ -19,7 +19,7 @@ import queue
 from datetime import datetime, timedelta
 import tkinter as tk
 from tkinter import ttk, messagebox
-from urllib.request import Request, build_opener, HTTPRedirectHandler, ProxyHandler
+from urllib.request import Request, build_opener, HTTPRedirectHandler, ProxyHandler, HTTPSHandler
 import webbrowser
 import winreg
 from profile_paths import profile_paths
@@ -47,7 +47,6 @@ TOKEN = HOME/'device-key.bin'
 os.environ.setdefault('SNOWBRICK_DATA_DIR', str(printing_data))
 runtime = Path(os.environ['USERPROFILE'])/'.cache/codex-runtimes/codex-primary-runtime/dependencies'
 os.environ.setdefault('SNOWBRICK_POPPLER', str(BASE/'poppler'/'pdftoppm.exe' if getattr(sys,'frozen',False) else runtime/'native/poppler/Library/bin/pdftoppm.exe'))
-os.environ.setdefault('SNOWBRICK_PRINT_SCRIPT', str(BASE/'ops'/'print-image.ps1'))
 sys.path.insert(0, str(BASE/'ops'))
 from orders_model import MOSCOW, read_json, order_groups, parse_period, merge_catalog, receipt_statuses, sku_set, order_title, sku_color, print_tab_groups, group_by_day, pending_by_article
 from orders_view import OrdersBoard, DatePicker, BG, INK, MUTED
@@ -60,6 +59,7 @@ from auto_print import auto_print_enabled, set_auto_print, print_interval, set_p
 from pdf_archive import archive_directory, archive_labels
 from orders_model import VISIBLE_FROM
 from print_journal import read_entries
+from tls_context import verified_context
 
 class Blob(ctypes.Structure):
     _fields_ = [('size', wintypes.DWORD), ('data', ctypes.POINTER(ctypes.c_byte))]
@@ -93,13 +93,8 @@ class NoRedirect(HTTPRedirectHandler):
 
 def pair_request(path, body):
     req = Request(ORIGIN+'/api/print-pair/'+path, data=json.dumps(body).encode(), headers={'Content-Type':'application/json'})
-    with build_opener(ProxyHandler({}), NoRedirect()).open(req, timeout=30) as response:
+    with build_opener(ProxyHandler({}), NoRedirect(), HTTPSHandler(context=verified_context())).open(req, timeout=30) as response:
         return json.loads(response.read(4096))
-
-def powershell(command):
-    result = subprocess.run(['powershell.exe','-NoProfile','-Command',command],capture_output=True,encoding='utf-8',errors='replace',creationflags=subprocess.CREATE_NO_WINDOW)
-    if result.returncode: raise RuntimeError('Не удалось обратиться к принтерам Windows')
-    return result.stdout.strip()
 
 def load_worker():
     spec = importlib.util.spec_from_file_location('snowbrick_worker', BASE/'ops'/'print-agent.py')
@@ -115,6 +110,8 @@ class App:
         self.smoke=smoke; self.archive_lock=threading.Lock(); self.closing=threading.Event(); self.login_window=None; self.pairing=False
         self.config = json.loads(CONFIG.read_text(encoding='utf-8')) if CONFIG.exists() else {}
         self.worker = load_worker()
+        self.worker.cancel_requested=self.stop_event.is_set
+        self.tray=None; self.exit_requested=False; self.command_running=False
         self.auto_print=tk.BooleanVar(value=auto_print_enabled(self.worker.DATA))
         self.printer=tk.StringVar(value=self.config.get('printer','4BARCODE 3B-T361U')); self.printer_names=[]
         routing_error=None
@@ -239,12 +236,19 @@ class App:
         self.status=tk.StringVar(value='Выберите принтер в настройках. Проверка заявок каждые 5 минут.')
         ttk.Label(footer,textvariable=self.status,foreground=MUTED).pack(side='left')
         ttk.Button(footer,text='Проверить связь и обновить',command=lambda:self.reload()).pack(side='right')
-        self.startup=tk.BooleanVar(value=self.config.get('startup',False))
+        self.startup=tk.BooleanVar(value=False)
+        self.config['startup']=False
         self.settings_log=[]
         root.protocol('WM_DELETE_WINDOW',self.close)
         self.pump(); self.render()
         if routing_error: self.note(routing_error)
         if not smoke:
+            from startup_policy import remove_startup
+            try:remove_startup(); self.save()
+            except OSError:self.note('Не удалось удалить прежний автозапуск. Проверьте права пользователя.')
+            from tray_icon import TrayIcon
+            try:self.tray=TrayIcon(self.ui,lambda:(self.root.deiconify(),self.root.lift()),lambda:webbrowser.open(ORIGIN),self.exit_agent)
+            except OSError:self.tray=None
             from browser_bridge import BrowserBridge
             self.browser_bridge=BrowserBridge(self); self.browser_bridge.start()
             self.background(self.refresh_printers); self.reload(); root.after(300000,self.periodic_view)
@@ -555,7 +559,7 @@ class App:
         ttk.Label(frame,text='Принтер Windows').pack(anchor='w',pady=(20,4))
         self.printers=ttk.Combobox(frame,textvariable=self.printer,state='readonly',values=self.printer_names); self.printers.pack(fill='x')
         self.printers.bind('<<ComboboxSelected>>',lambda _:self.save())
-        ttk.Checkbutton(frame,text='Запускать при входе в Windows',variable=self.startup,command=self.autostart).pack(anchor='w',pady=12)
+        ttk.Label(frame,text='Модуль запускается вручную. Автозапуск Windows отключён.\nЗначок принтера со снежинкой находится возле часов; правая кнопка → Завершить.').pack(anchor='w',pady=12)
         row=ttk.Frame(frame); row.pack(fill='x')
         ttk.Button(row,text='Включить автопечать',command=self.start).pack(side='left')
         ttk.Button(row,text='Остановить',command=self.stop).pack(side='left',padx=8)
@@ -599,8 +603,8 @@ class App:
         temp=CONFIG.with_suffix('.tmp'); temp.write_text(json.dumps(self.config,ensure_ascii=False),encoding='utf-8'); os.replace(temp,CONFIG)
     def refresh_printers(self):
         try:
-            data=json.loads(powershell("[Console]::OutputEncoding=[Text.Encoding]::UTF8; @(Get-CimInstance Win32_Printer | Select-Object -ExpandProperty Name) | ConvertTo-Json -Compress"))
-            names=data if isinstance(data,list) else [data]
+            from windows_printing import installed_printers
+            names=installed_printers()
             def loaded():
                 self.printer_names=names
                 if self.printer_panel: self.printer_panel.set_printers(names)
@@ -830,43 +834,35 @@ class App:
                 self.busy=False; self.operation_lock.release(); self.ui(lambda:(self.board.set_enabled(True),self.render()))
         self.background(work)
     def autostart(self):
-        try:
-            with winreg.CreateKey(winreg.HKEY_CURRENT_USER,r'Software\Microsoft\Windows\CurrentVersion\Run') as key:
-                if self.startup.get():
-                    if getattr(sys,'frozen',False):
-                        command='"'+sys.executable+'" --background-agent --profile-home "'+str(HOME)+'" --printing-data "'+str(self.worker.DATA)+'"'
-                    else:
-                        shell=Path(os.environ['USERPROFILE'])/'.cache/codex-runtimes/codex-primary-runtime/dependencies/native/powershell/pwsh.exe'
-                        command='"'+str(shell)+'" -NoProfile -WindowStyle Hidden -File "'+str(BASE/'ops/open-print-panel.ps1')+'" -BackgroundAgent'
-                    winreg.SetValueEx(key,'SnowbrickPrinter',0,winreg.REG_SZ,command)
-                else:
-                    try: winreg.DeleteValue(key,'SnowbrickPrinter')
-                    except FileNotFoundError: pass
-            self.save()
-        except OSError: self.note('Не удалось изменить автозапуск Windows.')
+        from startup_policy import remove_startup
+        try:remove_startup();self.startup.set(False);self.save()
+        except OSError:self.note('Не удалось удалить прежний автозапуск Windows.')
     def exit_agent(self):
-        background=self.background_agent
-        self.background_agent=False
-        try: self.close()
-        finally: self.background_agent=background
+        if getattr(self,'exit_finalized',False):return
+        self.exit_requested=True;self.stop_event.set()
+        if self.busy or self.operation_lock.locked() or (self.command_running and not (self.worker.DATA/'browser-result-outbox.json').exists()):
+            self.note('Завершаем модуль после текущей этикетки…');self.root.after(200,self.exit_agent);return
+        if self.printer_panel and self.printer_panel.dirty and not self.printer_panel.save(True):
+            self.root.after(300,self.exit_agent);return
+        self.exit_finalized=True;self.closing.set()
+        if self.tray:self.tray.close()
+        self.root.destroy()
     def close(self):
-        if self.background_agent:
-            if self.settings_window and self.settings_window.winfo_exists(): self.settings_window.withdraw()
-            self.root.withdraw(); return
-        if self.busy: return messagebox.showinfo(TITLE,'Дождитесь завершения текущего задания.')
-        if self.printer_panel and self.printer_panel.dirty and not self.printer_panel.save(): return messagebox.showinfo(TITLE,'Дождитесь сохранения выбранных принтеров и артикулов.')
-        if self.running and not messagebox.askyesno(TITLE,'Закрыть приложение и остановить проверку до следующего запуска?'): return
-        if self.running:
-            self.stop()
-            if self.running: return
-        self.closing.set(); self.stop_event.set(); self.root.destroy()
+        if self.tray and self.tray.alive():
+            if self.settings_window and self.settings_window.winfo_exists():self.settings_window.withdraw()
+            self.root.withdraw();return
+        self.exit_agent()
+
 
 def self_test():
     import ssl
     from local_identity import identity_server
     ssl.create_default_context()  # Frozen payload must include its TLS resources.
     assert protect(protect(b'test-only'),decrypt=True)==b'test-only'
-    assert (BASE/'ops'/'print-image.ps1').is_file()
+    from windows_printing import helper_path
+    assert helper_path().is_file()
+    assert (BASE/'TrayHost.exe' if getattr(sys,'frozen',False) else BASE/'build/TrayHost.exe').is_file()
+    assert verified_context().check_hostname
     assert Path(os.environ['SNOWBRICK_POPPLER']).is_file()
     worker=load_worker()
     from print_order import article_text,grouped_print_order

@@ -36,7 +36,7 @@ jobs:
                   target.writestr(entry,content)
           PY
           printf '%s' "$PRECONNECTED" > access.txt
-          mcs -target:winexe -platform:x64 -r:System.Windows.Forms -r:System.Security -r:System.Web.Extensions -r:System.IO.Compression -r:System.IO.Compression.FileSystem -r:Microsoft.CSharp -resource:payload.zip,payload.zip -resource:access.txt,preconnected.token -out:SnowbrickPersonalSetup.exe desktop/Setup.cs
+          mcs -target:winexe -platform:anycpu -win32icon:desktop/assets/snowbrick-printer.ico -r:System.Windows.Forms -r:System.Security -r:System.Web.Extensions -r:System.IO.Compression -r:System.IO.Compression.FileSystem -r:Microsoft.CSharp -resource:payload.zip,payload.zip -resource:access.txt,preconnected.token -out:SnowbrickPersonalSetup.exe desktop/Setup.cs desktop/AppInfo.cs
           printf '%s\n' "$KNOWN_HOSTS" > known_hosts
           opts=(-o StrictHostKeyChecking=yes -o UserKnownHostsFile=known_hosts -o ConnectTimeout=20)
           sshpass -e ssh "${opts[@]}" "$VERIFY_USER@$VERIFY_HOST" 'install -d -o amo -g amo -m 0700 /var/lib/amo/private'

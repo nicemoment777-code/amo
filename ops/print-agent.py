@@ -10,7 +10,7 @@ import threading
 import msvcrt
 from datetime import datetime, timezone
 from pathlib import Path
-from urllib.request import Request, build_opener, HTTPRedirectHandler, ProxyHandler
+from urllib.request import Request, build_opener, HTTPRedirectHandler, ProxyHandler, HTTPSHandler
 from urllib.error import HTTPError
 from contextlib import contextmanager
 from print_order import group_key, grouped_print_order
@@ -18,6 +18,7 @@ from printer_routing import load_routes, choose_printer
 from auto_print import auto_print_enabled, auto_print_scope
 from pdf_archive import archive_directory, load_pdf
 from print_journal import append_entry
+from tls_context import verified_context
 
 ROOT = Path(__file__).resolve().parent.parent
 DATA = Path(os.environ.get('SNOWBRICK_DATA_DIR', str(ROOT / 'data' / 'printing')))
@@ -56,7 +57,7 @@ def browser_client_id():
 def request(path, body=None):
     token = os.environ['PRINT_AGENT_TOKEN']
     req = Request(ORIGIN + '/api/print-agent/' + path, data=json.dumps(body).encode() if body is not None else None, headers={'Authorization': 'Bearer ' + token, 'Content-Type':'application/json','X-Print-Client':browser_client_id()})
-    with build_opener(ProxyHandler({}), NoRedirect()).open(req, timeout=60) as response:
+    with build_opener(ProxyHandler({}), NoRedirect(), HTTPSHandler(context=verified_context())).open(req, timeout=60) as response:
         content = response.read(10_000_001)
         if len(content) > 10_000_000:
             raise RuntimeError('Ответ превышает допустимый размер')
@@ -67,14 +68,7 @@ def atomic_json(path, value):
     temp.write_text(json.dumps(value, ensure_ascii=False), encoding='utf-8')
     os.replace(temp, path)
 
-class PrinterUnavailableError(RuntimeError):
-    pass
-
-def check_printer(printer):
-    script=Path(os.environ.get('SNOWBRICK_PRINT_SCRIPT',str(ROOT/'ops'/'print-image.ps1')))
-    result=subprocess.run(['powershell.exe','-NoProfile','-ExecutionPolicy','Bypass','-File',str(script),'-CheckOnly','-PrinterName',printer],capture_output=True,text=True,encoding='utf-8',errors='replace',creationflags=subprocess.CREATE_NO_WINDOW)
-    if result.returncode or 'PRINTER_READY' not in result.stdout:
-        raise PrinterUnavailableError('Назначенный принтер недоступен. Включите принтер, подключите USB и проверьте режим «Работать автономно» в Windows.')
+from windows_printing import PrinterUnavailableError, check_printer, submit_image
 
 class BrowserInactiveError(RuntimeError): pass
 
@@ -123,8 +117,7 @@ def select_printer(item):
 
 def print_label(image, details, printer=None):
     browser_permission(details.get('browserLease'))
-    script = Path(os.environ.get('SNOWBRICK_PRINT_SCRIPT', str(ROOT/'ops'/'print-image.ps1')))
-    result = subprocess.run(['powershell.exe', '-NoProfile', '-ExecutionPolicy','Bypass','-File', str(script), '-ImagePath',str(image),'-WidthMm',str(details['widthMm']),'-HeightMm',str(details['heightMm']),'-PrinterName',printer or PRINTER],capture_output=True,text=True,encoding='utf-8',errors='replace',creationflags=subprocess.CREATE_NO_WINDOW)
+    result = submit_image(image,details,printer or PRINTER)
     if result.returncode or 'PRINT_SUBMITTED' not in result.stdout:
         atomic_json(DATA/'printer-error.json', {'at':int(time.time()), 'exitCode':result.returncode, 'detail':result.stderr[-6000:]})
         raise RuntimeError('Драйвер не подтвердил отправку печати')
@@ -153,7 +146,7 @@ def run_once():
     if scope is None:
         summary={'at':datetime.now(timezone.utc).isoformat(),'submitted':0,'paused':True,'requiresActivation':True,'errors':[],'order':[]}
         print(json.dumps(summary,ensure_ascii=True)); return summary
-    active=lambda: auto_print_enabled(DATA) and auto_print_scope(DATA)==scope
+    active=lambda: not globals().get('cancel_requested',lambda:False)() and auto_print_enabled(DATA) and auto_print_scope(DATA)==scope
     if not state_path.exists():
         atomic_json(state_path, {'activatedAt': scope[0], 'scanFrom': scope[0], 'pending': {}, 'printed': {}, 'uncertain': {}})
     state = json.loads(state_path.read_text(encoding='utf-8'))

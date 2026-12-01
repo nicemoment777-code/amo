@@ -100,7 +100,8 @@ class BackgroundWindowTests(unittest.TestCase):
     def test_closing_agent_window_hides_it_without_stopping_printing(self):
         from app import App
         root=Mock()
-        app=SimpleNamespace(background_agent=True,root=root,settings_window=None)
+        app=SimpleNamespace(tray=Mock(),root=root,settings_window=None)
+        app.tray.alive.return_value=True
         App.close(app)
         root.withdraw.assert_called_once()
         root.destroy.assert_not_called()

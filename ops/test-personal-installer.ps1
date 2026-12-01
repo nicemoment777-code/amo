@@ -27,7 +27,7 @@ $taskAutoBefore=(Get-FileHash -LiteralPath (Join-Path $taskPrinting 'auto-print.
 $taskProcess=Start-Process -FilePath $taskExe -ArgumentList @('--test-install',$taskDest) -WindowStyle Hidden -Wait -PassThru
 if ($taskProcess.ExitCode -ne 0) { throw 'Synthetic installer failed' }
 $taskConfig=Get-Content -LiteralPath (Join-Path $taskProfile 'settings.json') -Raw|ConvertFrom-Json
-if ($taskConfig.paired -ne $true -or $taskConfig.printer -ne 'Saved test printer' -or $taskConfig.startup -ne $true) { throw 'Settings preservation failed' }
+if ($taskConfig.paired -ne $true -or $taskConfig.printer -ne 'Saved test printer' -or $taskConfig.startup -ne $false) { throw 'Settings preservation failed' }
 if ((Get-FileHash -LiteralPath (Join-Path $taskPrinting 'state.json')).Hash -ne $taskBefore -or (Get-FileHash -LiteralPath (Join-Path $taskPrinting 'auto-print.json')).Hash -ne $taskAutoBefore) { throw 'Printing history or switch changed' }
 Add-Type -AssemblyName System.Security
 $taskStored=[IO.File]::ReadAllBytes((Join-Path $taskProfile 'device-key.bin'))

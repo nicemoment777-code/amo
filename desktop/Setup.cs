@@ -22,7 +22,7 @@ class Setup {
       string settings = Path.Combine(home,"settings.json");
       JavaScriptSerializer json = new JavaScriptSerializer();
       Dictionary<string,object> config = File.Exists(settings) ? json.Deserialize<Dictionary<string,object>>(File.ReadAllText(settings)) : new Dictionary<string,object>();
-      config["paired"] = true;
+      config["paired"] = true; config["startup"] = false;
       string temp = settings + ".install.tmp";
       File.WriteAllText(temp,json.Serialize(config),new UTF8Encoding(false));
       if (File.Exists(settings)) File.Replace(temp,settings,null); else File.Move(temp,settings);
@@ -33,10 +33,11 @@ class Setup {
     bool extractOnly = args.Length == 2 && args[0] == "--extract-only";
     bool testInstall = args.Length == 2 && args[0] == "--test-install";
     bool check = extractOnly || testInstall;
+    if(!Environment.Is64BitOperatingSystem){if(!check)MessageBox.Show("Требуется Windows 10 или Windows 11, 64-разрядная (x64).","Снегострой");Environment.Exit(1);return;}
     string dest = check ? Path.GetFullPath(args[1]) : Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Programs", "SnowbrickPrinter");
     bool personal = Assembly.GetExecutingAssembly().GetManifestResourceInfo("preconnected.token") != null;
     string connection = personal ? "Подключение к вашему аккаунту уже включено. Вход и код не нужны. После установки выберите принтеры в настройках." : "Ключи подключаются отдельно после установки.";
-    if (!check && MessageBox.Show("Установить личное приложение печати Снегострой?\n\n"+connection+"\nПрограмма работает только при включённом компьютере.", "Снегострой — установка", MessageBoxButtons.YesNo, MessageBoxIcon.Question) != DialogResult.Yes) return;
+    if (!check && MessageBox.Show("Установить личное приложение печати Снегострой?\n\n"+connection+"\nWindows 10/11 x64. Все библиотеки включены. Запуск только вручную; автозапуск не включается.", "Снегострой — установка", MessageBoxButtons.YesNo, MessageBoxIcon.Question) != DialogResult.Yes) return;
     try {
       if (!check && Process.GetProcessesByName("SnowbrickPrinter").Length > 0) throw new Exception("Завершите модуль: Настройки → Общие настройки → Завершить модуль. Затем повторите обновление.");
       Directory.CreateDirectory(dest);
@@ -74,7 +75,7 @@ class Setup {
       File.WriteAllText(Path.Combine(dest,"Удаление.txt"), "Закройте приложение. Снимите автозапуск в приложении. Удалите эту папку, ярлык Снегострой с рабочего стола и из меню Пуск. История и ключ хранятся отдельно в %LOCALAPPDATA%\\SnowbrickPrinter. Доступ устройства можно отозвать на snowbrick.ru.");
       if (testInstall) return;
       using (var startup = Microsoft.Win32.Registry.CurrentUser.CreateSubKey(@"Software\Microsoft\Windows\CurrentVersion\Run")) {
-        startup.SetValue("SnowbrickPrinter", "\""+exe+"\" --background-agent"+profileArgs);
+        startup.DeleteValue("SnowbrickPrinter",false);
       }
       using (var profile=Microsoft.Win32.Registry.CurrentUser.CreateSubKey(@"Software\SnowbrickPrinter")) {
         profile.SetValue("ProfileHome",settingsHome);profile.SetValue("PrintingData",printingData);
@@ -83,7 +84,7 @@ class Setup {
       string configPath=Path.Combine(settingsHome,"settings.json");
       var serializer=new JavaScriptSerializer();
       var config=File.Exists(configPath)?serializer.Deserialize<Dictionary<string,object>>(File.ReadAllText(configPath)):new Dictionary<string,object>();
-      config["startup"]=true;File.WriteAllText(configPath,serializer.Serialize(config),new UTF8Encoding(false));
+      config["startup"]=false;File.WriteAllText(configPath,serializer.Serialize(config),new UTF8Encoding(false));
 
       if (MessageBox.Show("Установка завершена. Открыть приложение?", "Снегострой", MessageBoxButtons.YesNo) == DialogResult.Yes) Process.Start(exe,profileArgs);
     } catch (Exception e) { if (check) Environment.Exit(1); else MessageBox.Show(e.Message,"Не удалось установить",MessageBoxButtons.OK,MessageBoxIcon.Error); }

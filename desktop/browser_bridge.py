@@ -77,6 +77,7 @@ class BrowserBridge:
         items=[]; printers={}; counts={}; repeats=0; uncertain_count=0; skipped=[]
         names=self.ui(lambda:list(self.app.printer_names))
         for key in ids:
+            if getattr(self.app,'exit_requested',False):raise ValueError('Модуль завершает работу')
             if key in state.get('uncertain',{}) or state.get('printed',{}).get(key,{}).get('status')=='reserved-on-server':
                 uncertain_count+=1
             try:
@@ -118,6 +119,7 @@ class BrowserBridge:
         return {'submitted':len(result['submitted']),'failed':bool(result['failed']),'skipped':len(set(skipped))}
 
     def execute(self,action,args):
+        if getattr(self.app,'exit_requested',False):raise ValueError('Модуль завершает работу')
         if action=='refresh':
             start=args.get('historyStart')
             if start:
@@ -146,7 +148,9 @@ class BrowserBridge:
             if action=='auto':
                 self.ui((lambda:self.app.start(enabled_from=args.get('enabledFrom'))) if args['enabled'] else self.app.stop)
                 if auto_print_enabled(self.worker.DATA)!=args['enabled']: raise ValueError('Не удалось изменить автопечать. Проверьте принтер Windows.')
-            else: self.ui(lambda:(self.app.startup.set(args['enabled']),self.app.autostart()))
+            else:
+                if args['enabled']:raise ValueError('Автозапуск отключён. Запускайте модуль вручную.')
+                self.ui(self.app.autostart)
             return {'message':'Настройка сохранена'}
         if not self.app.operation_lock.acquire(False): raise ValueError('На компьютере выполняется другое действие')
         try:
@@ -188,15 +192,18 @@ class BrowserBridge:
                     outbox.unlink(missing_ok=True)
                 command=json.loads(self.worker.request('browser/poll')).get('command')
                 if command:
-                    try: result=self.execute(command['action'],command['args']); ok=True
-                    except (ValueError,RuntimeError) as error:
-                        result={'message':'Действие остановлено: '+str(error) if type(error) is ValueError and not any(t in str(error) for t in ('http','\\','.pdf')) else 'Не удалось выполнить действие. Проверьте данные заявки, вес, назначения и очередь Windows.'}; ok=False
-                    except Exception:
-                        result={'message':'Действие не подтверждено. Проверьте связь, назначения и очередь Windows. Автоматического повтора нет.'}; ok=False
-                    pending={'id':command['id'],'ok':ok,'result':result}
-                    self.worker.atomic_json(outbox,pending)
-                    self.worker.request('browser/result',pending)
-                    outbox.unlink(missing_ok=True)
+                    self.app.command_running=True
+                    try:
+                        try: result=self.execute(command['action'],command['args']); ok=True
+                        except (ValueError,RuntimeError) as error:
+                            result={'message':'Действие остановлено: '+str(error) if type(error) is ValueError and not any(t in str(error) for t in ('http','\\','.pdf')) else 'Не удалось выполнить действие. Проверьте данные заявки, вес, назначения и очередь Windows.'}; ok=False
+                        except Exception:
+                            result={'message':'Действие не подтверждено. Проверьте связь, назначения и очередь Windows. Автоматического повтора нет.'}; ok=False
+                        pending={'id':command['id'],'ok':ok,'result':result}
+                        self.worker.atomic_json(outbox,pending)
+                        self.worker.request('browser/result',pending)
+                        outbox.unlink(missing_ok=True)
+                    finally:self.app.command_running=False
             except Exception as error:
                 self.connection_error(error)
             self.app.closing.wait(3)

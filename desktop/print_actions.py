@@ -50,6 +50,7 @@ def _manual_print_locked(worker, item_id, expected_printer=None, expected_servic
     now=int(time.time())
     state=json.loads(path.read_text(encoding='utf-8')) if path.exists() else {
         'activatedAt':now,'scanFrom':now,'pending':{},'printed':{},'uncertain':{}}
+    if getattr(worker,'cancel_requested',lambda:False)():raise PreparationError('Модуль завершает работу; этикетка не отправлена.')
     worker.request('claim',{'id':int(key)})
     receipt=worker.DATA/f'manual-reprint-{key}-{uuid.uuid4().hex}.json'
     record={'id':int(key),'at':now,'status':'submitting','authorizedByOwner':True,'printer':printer}
@@ -91,6 +92,7 @@ def _manual_batch_locked(worker, items, printers, on_submitted=None, separate_de
             raise ValueError('Печатать всё можно только для одной доставки.')
         ready=[]
         for item in ordered:
+            if getattr(worker,'cancel_requested',lambda:False)():break
             try:
                 prepare_manual(worker,item['id'],printers.get(str(item['id'])),delivery_service(item),group_key(item),'-batch-check')
                 ready.append(item)
@@ -103,7 +105,9 @@ def _manual_batch_locked(worker, items, printers, on_submitted=None, separate_de
     batch={'at':int(time.time()),'authorizedByOwner':True,'items':[{'id':v['id'],'status':'pending'} for v in ordered]}
     worker.atomic_json(path,batch)
     submitted=[]; failed=None
+    cancelled=False
     for item,record in zip(ordered,batch['items']):
+        if getattr(worker,'cancel_requested',lambda:False)():cancelled=True;break
         key=str(item['id'])
         record['status']='working'; worker.atomic_json(path,batch)
         try:
@@ -119,7 +123,7 @@ def _manual_batch_locked(worker, items, printers, on_submitted=None, separate_de
             failed=key; worker.atomic_json(path,batch); break
         record['status']='submitted'; submitted.append(key); worker.atomic_json(path,batch)
         if on_submitted: on_submitted(key)
-    batch['status']='failed' if failed else 'submitted'; worker.atomic_json(path,batch)
+    batch['status']='cancelled' if cancelled else 'failed' if failed else 'submitted'; worker.atomic_json(path,batch)
     result={'submitted':submitted,'failed':failed,'remaining':[str(v['id']) for v in batch['items'] if v['status']=='pending']}
 
     if skipped: result['skipped']=skipped
