@@ -1,0 +1,10 @@
+import {readFile} from 'node:fs/promises';
+import {pathToFileURL} from 'node:url';
+const {createAmoCrm}=await import(pathToFileURL('/opt/amo/current/amocrm.mjs'));
+const amo=await createAmoCrm(pathToFileURL('/var/lib/amo/amocrm.json'),'https://snowbrick.ru');
+await amo.printCandidates(Math.floor(Date.now()/1000)-172800);
+const config=JSON.parse(await readFile('/var/lib/amo/amocrm.json','utf8'));
+const response=await fetch('https://snegostroy.amocrm.ru/api/v4/leads/pipelines/8604134',{headers:{Authorization:'Bearer '+config.accessToken}});
+if(!response.ok)throw Error('Не удалось прочитать этапы CRM');
+const pipeline=await response.json();
+console.log(JSON.stringify({stages:(pipeline._embedded?.statuses||[]).map(v=>({id:v.id,name:v.name}))}));

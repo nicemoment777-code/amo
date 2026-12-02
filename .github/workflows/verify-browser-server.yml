@@ -4,7 +4,7 @@ on:
     inputs:
       check:
         type: choice
-        options: [browser, feedback, recovery]
+        options: [browser, feedback, recovery, stages]
         default: browser
 permissions:
   contents: read
@@ -17,7 +17,7 @@ jobs:
       - run: sudo apt-get update -qq && sudo apt-get install -y -qq sshpass
       - name: Read field-presence flags only
         env:
-          VERIFY_SCRIPT: ${{ inputs.check == 'feedback' && 'ops/verify-feedback.mjs' || inputs.check == 'recovery' && 'ops/recover-unprinted.mjs' || 'ops/verify-browser-server.mjs' }}
+          VERIFY_SCRIPT: ${{ inputs.check == 'stages' && 'ops/verify-order-stages.mjs' || inputs.check == 'feedback' && 'ops/verify-feedback.mjs' || inputs.check == 'recovery' && 'ops/recover-unprinted.mjs' || 'ops/verify-browser-server.mjs' }}
           RECOVERY_ID: ${{ secrets.PRINT_RECOVERY_ID }}
           RECOVERY_AT: ${{ secrets.PRINT_RECOVERY_AT }}
           SSHPASS: ${{ secrets.VPS_SSH_PASSWORD }}
