@@ -62,7 +62,13 @@ class OrdersBoard(ttk.Frame):
         self.canvas.bind('<Button-1>',self.click)
         self.canvas.bind('<Motion>',self.motion)
         self.canvas.configure(yscrollincrement=26)
+        self.spinner_angle=0; self.after(120,self.animate_waiting)
         self.empty = 'Выберите период и нажмите «Показать».'
+    def animate_waiting(self):
+        if not self.winfo_exists():return
+        self.spinner_angle=(self.spinner_angle+25)%360
+        for spinner in self.canvas.find_withtag('label-spinner'):self.canvas.itemconfigure(spinner,start=self.spinner_angle)
+        self.after(120,self.animate_waiting)
     def set_groups(self, groups, reset_scroll=False, empty=None):
         self.groups=groups
         if empty: self.empty=empty
@@ -155,19 +161,21 @@ class OrdersBoard(ttk.Frame):
         by=y+h-30; bh=24; bx=x+6
         show_reason=not item['confirmed'] and self.on_error is not None
         bw=w-12-(28 if show_reason else 0)
-        active=self.enabled
+        active=self.enabled and bool(item.get("hasLabel"))
         rounded(c,bx,by,bw,bh,6,fill='#ffffff' if active else '#dce2eb',outline='')
         px=bx+bw/2-8; py=by+6
         c.create_rectangle(px+3,py-2,px+13,py+3,outline=INK,width=1)
         c.create_rectangle(px,py+2,px+16,py+10,outline=INK,width=1)
         c.create_rectangle(px+3,py+7,px+13,py+14,fill='white',outline=INK,width=1)
         if active: self.hitboxes.append((bx,by,bx+bw,by+bh,item))
+        elif not item.get('hasLabel'):
+            c.create_arc(bx+4,by+4,bx+19,by+19,start=self.spinner_angle,extent=270,style='arc',outline='#199653',width=2,tags='label-spinner')
         if show_reason:
             rx=x+w-28
             rounded(c,rx,by,22,bh,6,fill='white',outline='')
             c.create_text(rx+11,by+12,text='?',font=('Segoe UI',10,'bold'),fill=INK)
             self.error_boxes.append((rx,by,rx+22,by+bh,item))
-        if self.on_select:
+        if self.on_select and self.selection_mode:
             checked=str(item['id']) in self.selected
             c.create_rectangle(x+5,y+22,x+20,y+37,fill=INK if checked else 'white',outline='white')
             if checked: c.create_text(x+12,y+29,text='✓',font=('Segoe UI',8,'bold'),fill='white')

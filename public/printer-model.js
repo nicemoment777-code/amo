@@ -3,11 +3,11 @@ export const stamp = (date,time='00:00') => Date.parse(`${date}T${time}:00+03:00
 export const title = item => item.orderNumber ? `№ ${item.orderNumber}` : `amo ${item.id}`;
 export const formatCreatedAt = seconds => Number.isFinite(seconds)&&seconds>0 ? new Intl.DateTimeFormat('ru-RU',{timeZone:'Europe/Moscow',day:'2-digit',month:'2-digit',year:'numeric',hour:'2-digit',minute:'2-digit'}).format(new Date(seconds*1000)) : 'дата не указана';
 export function matchesOrderNumber(item,query='') {
-  const text=String(query).trim(),digits=text.replace(/\D/g,'');
+  const text=String(query).trim().toLocaleLowerCase('ru').replace(/ё/g,'е'),digits=text.replace(/\D/g,'');
   if(!text)return true;
-  return [item.orderNumber,item.id,item.trackingNumber].some(value=>{
-    const number=String(value??'');
-    return number.includes(text)||(digits.length>0&&number.replace(/\D/g,'').includes(digits));
+  return [item.orderNumber,item.id,item.trackingNumber,item.searchText,item.composition,...(item.skus||[])].some(value=>{
+    const number=String(value??'').toLocaleLowerCase('ru').replace(/ё/g,'е');
+    return number.includes(text)||(/^[\d\s()+.-]+$/.test(text)&&digits.length>0&&number.split(/\n/).some(part=>part.replace(/\D/g,'').includes(digits)));
   });
 }
 export function filterItems(items,{from,to,query='',carrier='all',skus=null,status='all'}) {

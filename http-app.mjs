@@ -99,7 +99,7 @@ export function createApp({sync, auth, webhookSecret, amocrm, printAgentHash = '
         if (path === '/api/print-agent/leads') {
           const from = Number(params.get('from'));
           if (!Number.isSafeInteger(from) || from < 0) return json(400, {error: 'Некорректная дата'});
-          const data=await amocrm.printCandidates(from, params.get('sample') === '1');
+          const data=await amocrm.printCandidates(from, params.get('sample') === '1',{details:params.get('details')==='1'});
           await printDevices?.markShipped?.(data.items);
           return json(200,data);
         }
@@ -210,7 +210,7 @@ export function createApp({sync, auth, webhookSecret, amocrm, printAgentHash = '
           let cached=catalogs.get(from);
           if(!cached || Date.now()-cached.at>15000) {
             if(catalogs.size>=8)catalogs.delete(catalogs.keys().next().value);
-            cached={at:Date.now(),promise:amocrm.printCandidates(from)};catalogs.set(from,cached);
+            cached={at:Date.now(),promise:amocrm.printCandidates(from,false,{details:true})};catalogs.set(from,cached);
             cached.promise.catch(()=>catalogs.delete(from));
           }
           const data=await cached.promise;await printDevices.markShipped?.(data.items);const history=printDevices.history();
@@ -227,8 +227,8 @@ export function createApp({sync, auth, webhookSecret, amocrm, printAgentHash = '
         if (req.method==='GET' && commandId) return json(200,browserControl.result(commandId));
         return json(404,{error:'Не найдено'});
       }
-      if (req.method==='GET' && ['/', '/printer.js','/printer.css','/printer-model.js'].includes(path)) {
-        const name={'/':'printer.html','/printer.js':'printer.js','/printer.css':'printer.css','/printer-model.js':'printer-model.js'}[path];
+      if (req.method==='GET' && ['/', '/printer.js','/printer.css','/printer-model.js','/order-workflow.js'].includes(path)) {
+        const name={'/':'printer.html','/printer.js':'printer.js','/printer.css':'printer.css','/printer-model.js':'printer-model.js','/order-workflow.js':'order-workflow.js'}[path];
         const contents=await readFile(new URL('./public/'+name,import.meta.url));
         res.writeHead(200,{'Content-Type':(name.endsWith('.html')?'text/html':name.endsWith('.css')?'text/css':'text/javascript')+'; charset=utf-8'}); return res.end(contents);
       }

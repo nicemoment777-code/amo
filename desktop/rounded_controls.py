@@ -66,16 +66,19 @@ class RoundedNotebook(ttk.Notebook):
         self.header.delete('all'); self.boxes=[]
         tabs=self.tabs()
         if not tabs: return
-        active=self.index('current'); x=0
+        active=self.index('current'); x=0; row=0
+        available=max(self.header.winfo_width(),300)
         font=tkfont.Font(family='Segoe UI',size=12,weight='bold')
         for index,tab in enumerate(tabs):
             text=super().tab(tab,'text'); selected=index==active
             width=font.measure(text)+(52 if selected else 36)
-            y=3 if selected else 18; height=60-y
+            if x and x+width>available:x=0;row+=1
+            y=row*64+(3 if selected else 18); height=60-(3 if selected else 18)
             active_color,inactive_color,inactive_ink='#199653',('#ad4c0b' if self.delivery and text=='Яндекс доставка' else '#142346'),'white'
             rounded(self.header,x,y,width,height,13,fill=active_color if selected else inactive_color,outline='')
             self.header.create_text(x+width/2,y+height/2,text=text,font=('Segoe UI',13 if selected else 11,'bold'),fill='white' if selected else inactive_ink)
-            self.boxes.append((x,y,x+width,60,index)); x+=width+8
+            self.boxes.append((x,y,x+width,row*64+60,index)); x+=width+8
+        self.header.configure(height=(row+1)*64)
 
     def click(self,event):
         for x,y,right,bottom,index in self.boxes:

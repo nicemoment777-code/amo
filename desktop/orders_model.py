@@ -8,12 +8,13 @@ from print_order import articles
 
 MOSCOW = timezone(timedelta(hours=3))
 def matches_order_number(item, query=''):
-    text=str(query).strip()
+    text=str(query).strip().lower().replace('ё','е')
     digits=''.join(char for char in text if char in '0123456789')
     if not text: return True
-    for value in (item.get('orderNumber'), item.get('id'), item.get('trackingNumber')):
-        number=str(value or '')
-        if text in number or (digits and digits in ''.join(char for char in number if char in '0123456789')):
+    numeric=all(char in '0123456789 +().-\t' for char in text)
+    for value in (item.get('orderNumber'), item.get('id'), item.get('trackingNumber'),item.get('searchText'),item.get('composition')):
+        number=str(value or '').lower().replace('ё','е')
+        if text in number or (numeric and digits and any(digits in ''.join(char for char in line if char in '0123456789') for line in number.splitlines())):
             return True
     return False
 

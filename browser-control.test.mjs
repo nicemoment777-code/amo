@@ -114,6 +114,9 @@ test('server catalog works without an online PC and never reveals raw CRM fields
   await new Promise(r=>server.listen(0,'127.0.0.1',r));const url='http://127.0.0.1:'+server.address().port;
   try{
     assert.equal((await fetch(url+'/api/browser/catalog?from=0')).status,401);
+    assert.equal((await fetch(url+'/order-workflow.js',{redirect:'manual'})).status,302);
+    const workflowScript=await fetch(url+'/order-workflow.js',{headers:{cookie:'owner=valid'}});
+    assert.equal(workflowScript.status,200);assert.match(await workflowScript.text(),/workflowStatus/);
     const response=await fetch(url+'/api/browser/catalog?from=0',{headers:{cookie:'owner=valid'}});
     const body=await response.json();assert.equal(response.status,200);
     assert.deepEqual(body.items[0].skus,['A']);assert.equal(body.items[0].confirmed,true);assert.equal(body.items[1].canPrint,false);

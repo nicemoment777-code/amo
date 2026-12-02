@@ -61,6 +61,7 @@ class BrowserBridge:
             items.append({'id':item['id'],'orderNumber':item.get('orderNumber'),'trackingNumber':item.get('trackingNumber'),'createdAt':item.get('createdAt',0),
                 'deliveryService':item.get('deliveryService','unknown'),'hasLabel':bool(item.get('hasLabel')),'skus':skus,'colors':sku_color(skus),
                 'confirmed':confirmed,'statusText':status,'canPrint':bool(skus and item.get('hasLabel') and str(item['id']) not in state.get('preparationErrors',{})),
+                'printError':blocked or str(item['id']) in state.get('preparationErrors',{}) or any(str(e.get('id'))==str(item['id']) for e in last.get('errors',[])),
                 'reasons':error_reasons(item,state,routes,local['printer'],last,receipts,local['printers'])})
         return {**local,'items':items,'routes':routes,'autoPrint':auto_print_enabled(worker.DATA),'printInterval':print_interval(worker.DATA),
                 'journal':read_entries(worker.DATA),'at':int(time.time()),'version':1,

@@ -46,3 +46,13 @@
 
 .route>div:first-child{display:flex;flex-direction:column;align-items:stretch;gap:7px}.route>div:first-child>label{display:flex;align-items:center;gap:7px}.route>div:first-child>button{font-size:12px;padding:9px 7px}
 #ordersLoading{padding:18px;background:#e6eefb;border-radius:12px;margin:10px 0;font-weight:600}#ordersLoading[hidden],#articles[hidden]{display:none}.loading-spinner{display:inline-block;width:18px;height:18px;border:3px solid #b8c7e1;border-top-color:#199653;border-radius:50%;vertical-align:middle;margin-right:8px;animation:orders-spin .8s linear infinite}@keyframes orders-spin{to{transform:rotate(360deg)}}
+
+[hidden]{display:none!important}
+#statuses{display:flex;flex-wrap:wrap;gap:8px;margin:20px 0;align-items:center}
+#statuses button{flex:0 1 auto;min-height:48px;border-radius:12px}
+#statuses button.active{padding:15px 21px}
+#search{flex:1;min-width:220px;max-width:720px}
+.label-waiting,.crm-stage{background:#ffffffdf;color:#142346;border-radius:6px;padding:6px;margin:5px 0;font-size:11px;overflow-wrap:anywhere}
+.label-waiting .loading-spinner{width:12px;height:12px;border-width:2px;margin-right:4px}
+.order .printicon:disabled{background:#929aa8;color:#fff;opacity:1;cursor:not-allowed}
+.print-error-summary{background:#fff0f1;color:#a40724;padding:7px;border-radius:6px;margin:6px 0;font-size:11px;overflow-wrap:anywhere}

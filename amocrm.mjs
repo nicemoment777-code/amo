@@ -2,6 +2,7 @@ import {readFile, writeFile, rename, chmod} from 'node:fs/promises';
 import {randomBytes, createHash} from 'node:crypto';
 import {orderComposition} from './order-composition.mjs';
 import {deliveryInfo} from './delivery-service.mjs';
+import {deliveryStage} from './order-lifecycle.mjs';
 
 export const callbackPath = '/integrations/amocrm/callback';
 const account = 'snegostroy.amocrm.ru';
@@ -66,10 +67,12 @@ export async function createAmoCrm(file, origin, {fetcher = fetch, now = Date.no
     const unique=[...new Set(texts)];
     return unique.length===1?unique[0]:null;
   }
-  let shippedStatuses = new Set(), feedbackStatuses = new Set(), statusesAt = -Infinity;
+  let shippedStatuses = new Set(), feedbackStatuses = new Set(), statusesAt = -Infinity, statusNames=new Map();
+  const pickupCache=new Map();
   async function loadStatuses() {
     if (now()-statusesAt<60000) return;
     const pipeline=await get("/api/v4/leads/pipelines/8604134");
+    statusNames=new Map((pipeline._embedded?.statuses||[]).map(v=>[v.id,v.name]));
     shippedStatuses=new Set((pipeline._embedded?.statuses||[]).filter(v=>['заказ отправлен','принято в сдэк','принят в сдэк','в пункте выдачи'].includes(v.name?.trim().toLowerCase().replace(/\s+/g,' '))).map(v=>v.id));
     feedbackStatuses=new Set((pipeline._embedded?.statuses||[]).filter(v=>v.name?.trim().toLowerCase().replace(/\s+/g,' ')==='форма обратной связи').map(v=>v.id));
     statusesAt=now();
@@ -85,7 +88,44 @@ export async function createAmoCrm(file, origin, {fetcher = fetch, now = Date.no
       .find(value => (typeof value === 'string' && value.trim()) || (typeof value === 'number' && Number.isSafeInteger(value)));
     const orderNumber = orderValue('ORDERID') ?? orderValue('Номер заказа');
     const trackingNumber = orderValue('delivery track number') ?? orderValue('delivery_track_number') ?? orderValue('tracking number') ?? orderValue('Трек-номер') ?? orderValue('Номер трекинга');
-    return {id: lead.id, shipped: shippedStatuses.has(lead.status_id), statusId:lead.status_id, orderNumber: orderNumber == null ? null : String(orderNumber).trim(), trackingNumber: trackingNumber == null ? null : String(trackingNumber).trim(), deliveryService, createdAt: lead.created_at, pipelineId: lead.pipeline_id, packageWeight: packageWeight(lead), composition, articleSource, hasLabel: Boolean(labelHost), labelHost};
+    const stageName=statusNames.get(lead.status_id)||'',stage=deliveryStage(stageName);
+    return {id: lead.id, shipped: shippedStatuses.has(lead.status_id)||!!stage, statusId:lead.status_id, stageName, deliveryStage:stage, orderNumber: orderNumber == null ? null : String(orderNumber).trim(), trackingNumber: trackingNumber == null ? null : String(trackingNumber).trim(), deliveryService, createdAt: lead.created_at, pipelineId: lead.pipeline_id, packageWeight: packageWeight(lead), composition, articleSource, hasLabel: Boolean(labelHost), labelHost};
+  }
+  function searchable(entity) {
+    const values=[entity.name,entity.first_name,entity.last_name,entity.id,entity.price];
+    for(const field of entity.custom_fields_values||[]){
+      if(/token|secret|password|парол|ключ|этикет|pdf/i.test((field.field_code||'')+' '+(field.field_name||'')))continue;
+      values.push(field.field_name,...(field.values||[]).map(v=>v.value));
+    }
+    values.push(...(entity._embedded?.tags||[]).map(v=>v.name));
+    return values.filter(v=>['string','number','boolean'].includes(typeof v)&&!String(v).includes('://')).join('\n');
+  }
+  async function enrich(items,leads) {
+    const contacts=new Map(),ids=[...new Set(leads.flatMap(v=>(v._embedded?.contacts||[]).map(c=>c.id)))];
+    for(let start=0;start<ids.length;start+=50){
+      const query=new URLSearchParams({limit:'250'});ids.slice(start,start+50).forEach((id,i)=>query.set(`filter[id][${i}]`,String(id)));
+      const data=await get('/api/v4/contacts?'+query);for(const contact of data._embedded?.contacts||[])contacts.set(contact.id,searchable(contact));
+    }
+    for(let i=0;i<items.length;i++){
+      const item=items[i],lead=leads[i];
+      item.searchText=[searchable(lead),...(lead._embedded?.contacts||[]).map(c=>contacts.get(c.id)||'')].join('\n');
+      if(item.deliveryStage!=='pickup')continue;
+      const key=String(item.id),cached=pickupCache.get(key);
+      if(cached?.status===item.statusId&&now()-cached.at<300000){item.pickupAt=cached.pickupAt;continue;}
+      let pickupAt=null;
+      try{
+        // Read the actual entry into the current pickup stage, never the order creation/update time.
+        for(let page=1;page<=40;page++){
+          const query=new URLSearchParams({limit:'100',page:String(page),'filter[entity]':'lead','filter[entity_id][0]':key,'filter[type]':'lead_status_changed'});
+          const data=await get('/api/v4/events?'+query);
+          for(const event of data._embedded?.events||[])if(event.entity_id===item.id&&event.value_after?.some(v=>v.lead_status?.id===item.statusId)&&event.created_at>0)pickupAt=Math.max(pickupAt||0,event.created_at);
+          if(!data._links?.next)break;
+          if(page===40)throw Error('История этапов не загружена полностью');
+        }
+        pickupCache.set(key,{status:item.statusId,at:now(),pickupAt});item.pickupAt=pickupAt;
+      }catch{item.pickupDateUnavailable=true;}
+    }
+    if(pickupCache.size>10000)pickupCache.clear();
   }
   return {
     reportItems: (from, to, pipelineId = null) => serial(async () => {
@@ -103,20 +143,22 @@ export async function createAmoCrm(file, origin, {fetcher = fetch, now = Date.no
       }
       throw new Error('Слишком много заявок для отчёта. Уменьшите период.');
     }),
-    printCandidates: (from, sample = false) => serial(async () => {
+    printCandidates: (from, sample = false, {details=false}={}) => serial(async () => {
       await loadStatuses();
-      const items = []; const names = new Set();
+      const items = [],allLeads=[]; const names = new Set();
       for (let page = 1; page <= 40; page++) {
         const query = new URLSearchParams({'limit': '250', page: String(page), 'filter[pipeline_id]': '8604134', 'order[created_at]': sample ? 'desc' : 'asc'});
         if (!sample) query.set('filter[created_at][from]', String(from));
+        if(details)query.set('with','contacts');
         const data = await get('/api/v4/leads?' + query);
         const leads = data._embedded?.leads || [];
         for (const lead of leads) {
           if(feedbackStatuses.has(lead.status_id))continue;
           for (const field of lead.custom_fields_values || []) names.add(field.field_name);
           items.push(printItem(lead));
+          allLeads.push(lead);
         }
-        if (sample || !data._links?.next) return {items, fieldNames: [...names].filter(Boolean)};
+        if (sample || !data._links?.next) {if(details)await enrich(items,allLeads);return {items, fieldNames: [...names].filter(Boolean)};}
       }
       throw new Error('Слишком много заявок. Проверка остановлена без пропуска страниц.');
     }),

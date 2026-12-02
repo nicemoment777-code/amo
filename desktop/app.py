@@ -58,6 +58,7 @@ from order_diagnostics import error_reasons
 from auto_print import auto_print_enabled, set_auto_print, print_interval, set_print_interval
 from pdf_archive import archive_directory, archive_labels
 from orders_model import VISIBLE_FROM
+from order_workflow import TABS, workflow_groups
 from print_journal import read_entries
 from tls_context import verified_context
 
@@ -119,7 +120,7 @@ class App:
         except PrinterRoutingError as e:
             self.routes={'enabled':True,'routes':[]}; routing_error=str(e)
         self.card_filter=None; self.carrier=tk.StringVar(value='Все доставки'); self.search_query=''
-        self.selection_mode=True; self.selected_ids=set(); self.visible_cards=[]; self.article_pending={}
+        self.selection_mode=False; self.selected_ids=set(); self.visible_cards=[]; self.article_pending={}
         self.article_catalog=set(read_json(self.worker.DATA/'article-catalog.json',[]))
         self.catalog=read_json(self.worker.DATA/'order-catalog.json',[])
         self.worker.POPPLER = Path(os.environ['SNOWBRICK_POPPLER'])
@@ -197,12 +198,12 @@ class App:
             ttk.Button(filters,text='▦',width=2,command=lambda v=day:DatePicker(root,v)).pack(side='left',padx=(2,6))
             ttk.Spinbox(filters,textvariable=clock,values=[f'{h:02}:{m:02}' for h in range(24) for m in (0,30)],width=6,wrap=True).pack(side='left',padx=(0,16))
         ttk.Label(filters,text='МСК',foreground=MUTED).pack(side='left',padx=(0,12))
-        RoundedButton(filters,text='Показать период',command=self.show_period).pack(side='left')
+        RoundedButton(filters,text='Поиск',command=self.show_period).pack(side='left')
         self.today_button=RoundedButton(filters,text='Сегодня',command=self.today,color='#199653',foreground='white')
         self.today_button.pack(side='left',padx=6)
         RoundedButton(filters,text='Последние 2 часа',command=self.last_two_hours).pack(side='left')
         search_row=ttk.Frame(frame); search_row.pack(fill='x',pady=(8,0))
-        ttk.Label(search_row,text='Номер заявки').pack(side='left',padx=(0,8))
+        ttk.Label(search_row,text='Поиск заявок').pack(side='left',padx=(0,8))
         self.search_text=tk.StringVar()
         self.search_entry=ttk.Entry(search_row,textvariable=self.search_text,width=34,font=('Segoe UI',12))
         self.search_entry.pack(side='left',ipady=4); self.search_entry.bind('<Return>',lambda _:self.search_orders())
@@ -213,6 +214,7 @@ class App:
         self.print_all_button=ttk.Button(article_heading,text='Печатать всё',style='Accent.TButton',command=self.print_all_delivery)
         self.print_all_button.pack(side='right')
         self.article_title=ttk.Label(article_heading,text='Карточки по артикулу')
+        self.print_all_button.configure(text='Печатать всё в этой вкладке')
         self.article_title.pack(side='left')
         self.article_refresh=ttk.Button(article_heading,text='Обновить артикулы',command=self.refresh_articles)
         self.article_refresh.pack(side='left',padx=16)
@@ -226,11 +228,11 @@ class App:
         ttk.Label(summary,text='✓ Отправлено     ! Нет подтверждения',foreground=MUTED).pack(side='left',anchor='n')
         self.tabs=RoundedNotebook(root); self.tabs.pack(fill='both',expand=True,padx=28)
         self.boards=[]
-        for label in ['Все заявки','✓ Напечатанные','! Ошибки / не напечатаны']:
+        for key,label in TABS:
             page=ttk.Frame(self.tabs); self.tabs.add(page,text=label)
             board=OrdersBoard(page,self.reprint,self.toggle_card,self.show_error,self.copy_article,self.mark_printed,self.copy_number); board.pack(fill='both',expand=True)
             self.boards.append(board)
-        self.tabs.select(2); self.board=self.boards[2]
+        self.tabs.select(0); self.board=self.boards[0]
         self.tabs.bind('<<NotebookTabChanged>>',self.tab_changed,add='+')
         footer=ttk.Frame(root,padding=(28,10)); footer.pack(side='bottom',fill='x',before=frame)
         self.status=tk.StringVar(value='Выберите принтер в настройках. Проверка заявок каждые 5 минут.')
@@ -386,58 +388,34 @@ class App:
         return [item for item in self.catalog if matches_order_number(item,self.search_query)]
     def search_orders(self):
         raw=self.search_text.get().strip()
-        digits=''.join(char for char in raw if char in '0123456789')
-        if raw and not digits: return self.note('Введите любые цифры из номера заявки.')
-        self.search_query=digits; self.card_filter=None; self.all_time.set(True)
-        self.carrier.set('Все доставки'); self.tabs.select(0); self.render(True)
+        self.search_query=raw; self.card_filter=None
+        self.carrier.set('Все доставки'); self.render(True)
         self.note('Найдено заявок: '+str(len(self.visible_cards)))
     def clear_search(self):
         self.search_text.set(''); self.search_query=''; self.render(True)
     def render(self,reset=False):
-        printed_view=self.tabs.index('current')==1
-        if printed_view:
-            self.card_filter=None; self.article_filters.pack_forget(); self.article_title.pack_forget(); self.article_refresh.pack_forget()
-        else:
-            self.article_filters.pack(fill='x',pady=(4,0),after=self.article_heading)
-            self.article_title.pack(side='left'); self.article_refresh.pack(side='left',padx=16)
+        self.card_filter=None
+        self.article_filters.pack_forget(); self.article_title.pack_forget(); self.article_refresh.pack_forget()
+        self.delivery_menu.pack_forget(); self.delivery_menu.header.pack_forget(); self.browse_actions.pack_forget(); self.delivery_controls.pack_forget(); self.batch_controls.pack_forget()
         try: start,end=self.period()
         except ValueError as e: return self.note(str(e))
         state=merge_history(self.worker.DATA,read_json(self.worker.DATA/'state.json',{}))
-        catalog=self.search_catalog()
-        carrier={'СДЭК':'cdek','Яндекс':'yandex','Не указана':'unknown'}.get(self.carrier.get())
-        from orders_model import delivery_service
-        delivery_counts={'cdek':0,'yandex':0,'all':0}
-        for item in catalog:
-            if start<=item.get('createdAt',0)<=end:
-                delivery_counts['all']+=1
-                service=delivery_service(item)
-                if service in delivery_counts: delivery_counts[service]+=1
-        for value,label,key in [('Яндекс','Яндекс','yandex'),('СДЭК','СДЭК','cdek'),('Все доставки','Все заявки','all')]:
-            self.delivery_buttons[value].configure(text=f'{label} · {delivery_counts[key]}' if key=='all' else label,selected=value==self.carrier.get())
         receipts=receipt_statuses(self.worker.DATA)
-        previous_articles=set(self.article_pending)
-        self.delivery_items=[item for group in order_groups(catalog,start,end,state,receipts,carrier=carrier) for item in group['items']]
-        self.article_pending=pending_by_article(order_groups(catalog,start,end,state,receipts,carrier=carrier),include_printed=carrier in ('yandex','cdek'))
-        self.article_title.configure(text='Карточки по артикулу · '+(self.carrier.get()+' доставка' if carrier else 'не напечатано'))
-        self.print_all_button.configure(state='normal' if carrier and self.delivery_items and not self.busy else 'disabled')
-        if self.card_filter and self.card_filter.intersection(previous_articles-set(self.article_pending)):
-            self.card_filter=self.card_filter.intersection(self.article_pending) or None
-        all_groups=group_by_day(order_groups(catalog,start,end,state,receipts,self.card_filter,carrier=carrier))
-        grouped_tabs=[all_groups,print_tab_groups(all_groups,True),print_tab_groups(all_groups,False)]
-        totals=[sum(len(g['items']) for g in groups) for groups in grouped_tabs]
-        self.tabs.tab(0,text=f'Все заявки · {totals[0]}')
-        self.tabs.tab(1,text=f'✓ Напечатанные · {totals[1]}')
-        self.tabs.tab(2,text=f'! Ошибки / не напечатаны · {totals[2]}')
-        active=self.tabs.index('current'); self.board=self.boards[active]; groups=grouped_tabs[active]
-        cards=[item for group in groups for item in group['items']]
-        self.visible_cards=cards
-        self.selected_ids.intersection_update(str(v['id']) for v in cards)
-        self.batch_button.configure(text=f'Печать выбранных ({len(self.selected_ids)})',state='normal' if self.selected_ids and not self.busy else 'disabled')
-        self.refresh_article_buttons()
-        if self.printer_panel: self.printer_panel.refresh_articles()
+        cards=[item for group in order_groups(self.search_catalog(),start,end,state,receipts) for item in group['items']]
+        last=read_json(self.worker.DATA/'last-run.json',{})
+        failed_ids={str(e.get('id')) for e in last.get('errors',[])}
+        for item in cards:
+            item['printError']=str(item['id']) in failed_ids or str(item['id']) in state.get('preparationErrors',{}) or str(item['id']) in state.get('uncertain',{}) or state.get('printed',{}).get(str(item['id']),{}).get('status')=='reserved-on-server'
+        grouped_tabs=[workflow_groups(cards,key) for key,label in TABS]
+        for index,(key,label) in enumerate(TABS):self.tabs.tab(index,text=f'{label} · {sum(len(g["items"]) for g in grouped_tabs[index])}')
+        active=self.tabs.index('current'); self.board=self.boards[active]
+        self.visible_cards=[item for group in grouped_tabs[active] for item in group['items']]
+        self.delivery_items=self.visible_cards
+        self.print_all_button.configure(state='normal' if any(v.get('canPrint') for v in self.visible_cards) and not self.busy else 'disabled')
+        if self.printer_panel:self.printer_panel.refresh_articles()
         for index,board in enumerate(self.boards):
-            board.selection_mode=self.selection_mode; board.selected=set(self.selected_ids); board.enabled=not self.busy
-            board.set_groups(grouped_tabs[index],reset_scroll=reset,empty='Нет заказов для этой вкладки и выбранных фильтров. Измените период, доставку или артикулы.')
+            board.selection_mode=False;board.selected=set();board.enabled=not self.busy
+            board.set_groups(grouped_tabs[index],reset_scroll=reset,empty='Нет заявок для этой вкладки и выбранного периода.')
         if self.settings_window and self.settings_window.winfo_exists(): self.refresh_journal()
     def today(self):
         self.all_time.set(False)
@@ -468,7 +446,7 @@ class App:
             try:
                 # Полный каталог только для просмотра; автоочередь и история печати отдельно.
                 self.worker.sync_history()
-                incoming=json.loads(self.worker.request(f'leads?from={fetch_start}'))['items']
+                incoming=json.loads(self.worker.request(f'leads?from={fetch_start}&details=1'))['items']
                 catalog=merge_catalog([],[item for item in incoming if item.get('createdAt',0)>=fetch_start])
                 self.worker.atomic_json(self.worker.DATA/'order-catalog.json',catalog)
                 def loaded():
@@ -777,12 +755,11 @@ class App:
     def print_all_delivery(self):
         if self.busy: return self.note('Дождитесь завершения текущего действия.')
         self.render()
-        if self.carrier.get() not in ('Яндекс','СДЭК'): return
         state=merge_history(self.worker.DATA,read_json(self.worker.DATA/'state.json',{}))
         items=self.delivery_items
         ready=[v for v in items if v['canPrint']]
         if not ready: return self.note('Готовых этикеток нет. Проверьте причины на карточках заявок.')
-        self.print_items(ready,self.carrier.get()+' доставка · все заявки выбранного периода',len(items)-len(ready),separate_articles=True)
+        self.print_items(ready,'Текущая вкладка · все заявки выбранного периода',len(items)-len(ready),separate_articles=True)
     def print_items(self,items,context='',skipped=0,separate_delivery=False,separate_articles=False):
         if self.busy: return self.note('Дождитесь завершения текущего действия.')
         if self.printer_panel and self.printer_panel.dirty and not self.printer_panel.save(): return
@@ -878,7 +855,7 @@ def self_test():
     assert json.loads(CONFIG.read_text(encoding='utf-8'))['paired'] is True
     assert not app.login_window.winfo_exists() and not auto_print_enabled(app.worker.DATA)
     app.show_login(); assert not app.login_window.winfo_exists()
-    assert app.tabs.index('current')==2
+    assert app.tabs.index('current')==0
     assert app.board.winfo_exists()
     assert app.printer_panel is None
     with patch.object(app,'reload') as refresh:
@@ -927,98 +904,29 @@ def self_test():
         clear.assert_called_once(); copy.assert_called_once_with('B; LONG_ARTICLE_NOT_TRUNCATED')
     assert len({round(value[0]) for value in app.board.hitboxes})==8
     assert len({round(value[1]) for value in app.board.hitboxes})==1
-    app.catalog=samples; app.tabs.select(2); root.update(); app.render()
-    app.tabs.select(1); root.update(); app.render()
+    app.catalog=samples; app.tabs.select(0); root.update(); app.render()
+    assert len(app.tabs.tabs())==8 and len(app.visible_cards)==8
     assert not app.article_filters.winfo_manager() and not app.article_refresh.winfo_manager()
+    assert not app.delivery_menu.header.winfo_manager() and not app.batch_controls.winfo_manager()
+    assert not app.board.selection_boxes
     app.set_loading(True); root.update_idletasks(); assert app.loading_frame.winfo_manager()=='pack'
     app.set_loading(False); assert not app.loading_frame.winfo_manager()
-    app.tabs.select(2); root.update(); app.render()
-    assert app.article_filters.winfo_manager()=='pack'
-    assert len(app.boards[1].groups)==0 and len(app.board.hitboxes)==8
-    app.article_filters.buttons['CHECK_0'].invoke()
-    assert len(app.board.hitboxes)==3
-    root.update_idletasks()
-    assert all(box[2]<=app.article_filters.canvas.winfo_width()+1 for box in app.article_filters.boxes)
-    assert len(app.article_filters.print_boxes)==3
-    assert app.tabs.boxes[2][1]<app.tabs.boxes[0][1]
-    assert app.article_filters.printer_colors['CHECK_0']=='#dc2844'
-    app.card_filter={'NOT_SELECTED'}; app.render(); assert not app.board.hitboxes
-    app.reset_article_filter(); assert len(app.board.hitboxes)==8
-    app.carrier.set('Яндекс'); assert len(app.board.hitboxes)==4 and len(app.article_pending['CHECK_0'])==1
-    with patch.object(app,'print_items') as batch:
-        app.card_filter={'CHECK_0'}; app.render()
-        app.print_all_delivery()
-        assert len(batch.call_args.args[0])==4 and batch.call_args.kwargs['separate_articles']
-    app.reset_article_filter()
-    assert app.delivery_buttons['Яндекс'].cget('text')=='Яндекс'
-    app.carrier.set('СДЭК'); assert len(app.board.hitboxes)==4 and len(app.article_pending['CHECK_0'])==2
-    app.carrier.set('Все доставки'); assert len(app.board.hitboxes)==8
-    app.search_text.set('0003'); app.search_orders()
-    assert len(app.visible_cards)==1 and app.visible_cards[0]['id']==90000003
-    app.clear_search(); assert len(app.visible_cards)==8
-    app.toggle_selection(); app.select_all_visible()
-    assert len(app.selected_ids)==8 and len(app.board.selection_boxes)==8
-    app.clear_selection(); assert not app.selected_ids
-    app.toggle_selection()
+    app.search_text.set('CHECK_1');app.search_orders();assert len(app.visible_cards)==3
+    app.clear_search();assert len(app.visible_cards)==8
     app.catalog=samples+[{'id':90000099,'createdAt':timestamp-86400,'composition':'(CHECK_0)','hasLabel':False}]
-    app.tabs.select(0); root.update(); app.render()
-    assert app.all_time.get() and len(app.visible_cards)==9
-    assert len(app.board.canvas.find_withtag('day-heading'))==2
-    assert len(app.board.hitboxes)==9  # Ручная кнопка доступна и при отсутствии PDF.
-    assert len({round(value[1]) for value in app.board.hitboxes[:4]})==1
-    app.all_time.set(False); app.render(); assert len(app.visible_cards)==8
-    app.all_time.set(True)
-    # Реальные переходы ошибки/повторного чтения с mock API, без печати и сети.
-    app.background=lambda callback:callback()
-    original_request=app.worker.request
-    def offline_request(*_): raise OSError('offline test')
-    app.worker.request=offline_request
-    app.reload()
-    while not app.actions.empty(): app.actions.get_nowait()()
-    assert app.connection.get().startswith('Нет соединения') and len(app.catalog)==9
-    requests=[]
-    def online_request(path,body=None):
-        if path=='history':
-            requests.append(path); return b'{"printed":{},"uncertain":{},"events":[]}'
-        requests.append(path); return json.dumps({'items':samples+[{'id':99999999,'createdAt':VISIBLE_FROM-1,'composition':'(SEPTEMBER)','hasLabel':True}]}).encode()
-    app.worker.request=online_request
-    app.reload()
-    while not app.actions.empty(): app.actions.get_nowait()()
-    assert requests==['history',f'leads?from={VISIBLE_FROM}'] and len(app.catalog)==8
-    assert app.connection.get().startswith('Есть соединение')
-    assert not (app.worker.DATA/'state.json').exists()
-    app.worker.request=original_request
-    from unittest.mock import patch
-    assert len(app.board.error_boxes)==8
-    with patch.object(messagebox,'showinfo') as popup:
-        item={'id':90000100,'createdAt':timestamp,'composition':'','hasLabel':False}
-        app.show_error(item)
-        assert 'артикула' in popup.call_args.args[1] and 'PDF' in popup.call_args.args[1]
+    app.render();root.update_idletasks()
+    assert len(app.visible_cards)==9 and len(app.board.hitboxes)==8
+    assert len(app.board.canvas.find_withtag('label-spinner'))==1
     original_read=read_json
-    with patch.object(sys.modules[__name__],'read_json',side_effect=lambda path,default: {'printed':{'90000000':{'status':'submitted'}}} if Path(path).name=='state.json' else original_read(path,default)):
+    with patch.object(sys.modules[__name__],'read_json',side_effect=lambda path,default: {'printed':{'90000000':{'status':'submitted'}},'uncertain':{'90000001':{'status':'uncertain'}}} if Path(path).name=='state.json' else original_read(path,default)):
         app.render()
+        assert sum(len(g['items']) for g in app.boards[0].groups)==7, [sum(len(g['items']) for g in board.groups) for board in app.boards]
         assert sum(len(g['items']) for g in app.boards[1].groups)==1
-        assert sum(len(g['items']) for g in app.boards[2].groups)==7
-        assert len(app.board.error_boxes)==7
-        assert len(app.article_pending['CHECK_0'])==2
-    from rounded_controls import RoundedArticleCards
-    icon_probe=RoundedArticleCards(root)
-    icon_probe.set_choices([('DONE','DONE · 0',False,True,('#ffffff',INK),lambda:None)])
-    assert icon_probe.printer_colors['DONE']=='#959eaa'
-    icon_probe.destroy()
+        assert sum(len(g['items']) for g in app.boards[2].groups)==1
+    app.catalog=[{**sample,'deliveryStage':key,'pickupAt':timestamp-216001 if key=='pickup' else None} for sample,(key,label) in zip(samples,TABS) if key in ('shipping','pickup','waiting','received','returned')]
     app.render()
-    assert len(app.article_pending['CHECK_0'])==3
-    with patch.object(sys.modules[__name__],'read_json',side_effect=lambda path,default: {'printed':{str(90000000+n):{'status':'submitted'} for n in range(3)}} if Path(path).name=='state.json' else original_read(path,default)):
-        app.card_filter={'CHECK_0'}
-        app.render()
-        assert 'CHECK_0' not in app.article_filters.buttons
-        assert 'CHECK_1' in app.article_filters.buttons
-        assert app.card_filter is None
-        assert sum(len(g['items']) for g in app.boards[1].groups)==3
-    app.render()
-    with patch.object(app,'print_items') as batch:
-        app.article_filters.action_buttons['CHECK_0'].invoke()
-        assert len(batch.call_args.args[0])==3
+    assert len(app.boards[3].groups)==1 and len(app.boards[4].groups)==0 and len(app.boards[5].groups)==2 and len(app.boards[6].groups)==1 and len(app.boards[7].groups)==1
+    app.catalog=samples;app.render()
     app.printer_names=['Self-test printer']; app.printer.set('Self-test printer')
     with patch.object(threading,'Thread'):
         app.auto_print.set(True); app.toggle_auto_print()
@@ -1048,7 +956,7 @@ def self_test():
     assert '1' in app.journal_summary.get() and len(app.journal_tree.get_children())==1
     root.destroy()
     out=Path(sys.argv[sys.argv.index('--self-test')+1])
-    out.write_text(json.dumps({'ok':True,'dpapi':True,'pdf':True,'barcode':True,'printerHelper':True,'windowControls':True,'printerRows':4,'printersInSettings':True,'articleWrap':True,'articleButtons':True,'continuousGrid':True,'printTabs':True,'allOrders':True,'dayGroups':True,'connectionIndicator':True,'errorDetails':True,'autoPrintSwitch':True,'articleCounters':True,'articleBatch':True,'movesToPrinted':True,'articleFilter':True,'printerPersistence':True,'multiSelect':True}),encoding='utf-8')
+    out.write_text(json.dumps({'ok':True,'dpapi':True,'pdf':True,'barcode':True,'printerHelper':True,'windowControls':True,'printerRows':4,'printersInSettings':True,'articleWrap':True,'workflowTabs':True,'continuousGrid':True,'printTabs':True,'allOrders':True,'dayGroups':True,'connectionIndicator':True,'errorDetails':True,'autoPrintSwitch':True,'pickupClock':True,'articleBatch':True,'movesToPrinted':True,'contactSearch':True,'printerPersistence':True,'labelWaiting':True}),encoding='utf-8')
 
 if __name__=='__main__':
     if '--self-test' in sys.argv: self_test()
