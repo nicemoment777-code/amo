@@ -293,6 +293,7 @@ $('startup').onchange=action(()=>command('startup',{enabled:$('startup').checked
 $('journalSearch').oninput=renderJournal;$('refreshJournal').onclick=action(async()=>{await refresh(true);renderJournal();});
 $('logout').onclick=action(async()=>{await fetch('/api/auth/logout',{method:'POST',headers:{'Content-Type':'application/json'},body:'{}'});location.assign('/login');});
 $('activateHere').onclick=action(connectLocal);
+const applyCardScale=value=>{$('orders').dataset.cardScale=['4','6','8'].includes(value)?value:'8';$('cardScale').value=$('orders').dataset.cardScale;};applyCardScale('8');$('cardScale').onchange=()=>applyCardScale($('cardScale').value);
 await refresh().catch(e=>notice(e.message,true));connectLocal();setInterval(renewActivity,10000);setInterval(()=>{if(!busy)refresh().catch(()=>notice('Нет связи с сайтом. Показаны сохранённые карточки.',true));},60000);
 
 async function prepareBrowserPdf(ids){
