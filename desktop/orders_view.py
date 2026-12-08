@@ -84,7 +84,7 @@ class OrdersBoard(ttk.Frame):
         width=measured_width if measured_width>1 else 1040
         gap=6; left=8; columns=6
         if width<=2*left+columns*gap: return
-        cardw=(width-2*left-(columns-1)*gap)/columns; cardh=360; y=10
+        cardw=(width-2*left-(columns-1)*gap)/columns; cardh=242; y=10
         if not self.groups:
             c.create_text(width/2,110,text='Пока нет заказов',font=('Segoe UI',24,'bold'),fill=INK)
             c.create_text(width/2,154,text=self.empty,font=('Segoe UI',11),fill=MUTED)
@@ -118,15 +118,19 @@ class OrdersBoard(ttk.Frame):
         rounded(c,x,y,w,h,8,fill=border or color,outline='',tags='carrier-border')
         if border:rounded(c,x+4,y+4,w-8,h-8,4,fill=color,outline='',tags='card-interior')
         service=delivery_service(item)
-        rounded(c,x+6,y+7,w-12,17,5,fill='white',outline='')
-        c.create_text(x+w/2,y+16,text='Яндекс Доставка' if service=='yandex' else 'CDEK' if service=='cdek' else 'Доставка',font=('Segoe UI',6,'bold'),fill='#fc3f1d' if service=='yandex' else '#009b45')
+        rounded(c,x+6,y+7,55,22,4,fill='white',outline='')
+        c.create_text(x+33,y+18,text='Яндекс' if service=='yandex' else 'CDEK' if service=='cdek' else 'Доставка',font=('Segoe UI',7,'bold'),fill='#fc3f1d' if service=='yandex' else '#009b45')
         digits=''.join(char for char in str(item.get('orderNumber') or item['id']) if char in '0123456789')
-        c.create_text(x+w/2,y+59,text=digits[-4:],font=('Segoe UI',23,'bold'),fill=fg,tags='order-suffix')
+        c.create_text(x+(w+35)/2-12,y+19,text=digits[-4:],font=('Segoe UI',20,'bold'),fill=fg,tags='order-suffix')
+        bx=x+w-31;by=y+7;active=self.enabled and bool(item.get('hasLabel'))
+        rounded(c,bx,by,24,24,4,fill='white' if active else '#a3a9b5',outline='')
+        c.create_text(bx+12,by+12,text='▤',font=('Segoe UI',13,'bold'),fill=INK)
+        if active:self.hitboxes.append((bx,by,bx+24,by+24,item))
+        elif not item.get('hasLabel'):c.create_arc(bx+5,by+5,bx+19,by+19,start=self.spinner_angle,extent=270,style='arc',outline='#199653',width=2,tags='label-spinner')
         date=datetime.fromtimestamp(item['createdAt'],MOSCOW) if item.get('createdAt',0)>0 else None
-        rounded(c,x+6,y+79,w-12,40,5,fill='white',outline='')
-        c.create_text(x+w/2,y+90,text='Создано',font=('Segoe UI',9,'bold'),fill=INK)
-        c.create_text(x+w/2,y+107,text=date.strftime('%d.%m.%Y %H:%M') if date else 'Нет даты',font=('Segoe UI',10,'bold'),fill=INK)
-        for offset,text,value in [(130,order_title(item),item.get('orderNumber') or item['id']),(164,('Яндекс: ' if service=='yandex' else 'СДЭК: ')+str(item.get('trackingNumber') or 'Нет номера'),item.get('trackingNumber'))]:
+        rounded(c,x+6,y+39,w-12,22,4,fill='white',outline='')
+        c.create_text(x+w/2,y+50,text='Создано '+(date.strftime('%d.%m.%Y %H:%M') if date else 'нет даты'),font=('Segoe UI',9,'bold'),fill=INK)
+        for offset,text,value in [(68,order_title(item),item.get('orderNumber') or item['id']),(96,('Яндекс: ' if service=='yandex' else 'СДЭК: ')+str(item.get('trackingNumber') or 'Нет номера'),item.get('trackingNumber'))]:
             rounded(c,x+6,y+offset-4,w-12,30,4,fill='white',outline='')
             size=9
             while size>6 and tkfont.Font(family='Segoe UI',size=size).measure(text)>w-40:size-=1
@@ -135,22 +139,16 @@ class OrdersBoard(ttk.Frame):
                 bx=x+w-28;by=y+offset
                 c.create_text(bx+8,by+10,text='⧉',font=('Segoe UI',12,'bold'),fill=INK)
                 self.number_boxes.append((bx,by,bx+20,by+22,{**item,'orderNumber':str(value)}))
-        c.create_text(x+9,y+210,text='; '.join(item['skus']) or 'Без артикула',anchor='nw',width=w-18,font=('Segoe UI',13,'bold'),fill=fg)
+        c.create_text(x+9,y+130,text='; '.join(item['skus']) or 'Без артикула',anchor='nw',width=w-18,font=('Segoe UI',13,'bold'),fill=fg)
         if item['confirmed']:
-            rounded(c,x+6,y+292,w-12,25,4,fill='#0fbd43',outline='')
-            c.create_text(x+w/2,y+304,text='✓ Напечатано',font=('Segoe UI',11,'bold'),fill='white')
+            rounded(c,x+6,y+210,w-12,25,4,fill='#0fbd43',outline='')
+            c.create_text(x+w/2,y+222,text='✓ Напечатано',font=('Segoe UI',11,'bold'),fill='white')
         elif self.on_mark_printed:
-            rounded(c,x+6,y+292,w-12,25,4,fill='#853400',outline='')
-            c.create_text(x+w/2,y+304,text='✓ Напечатано',font=('Segoe UI',9,'bold'),fill='white')
-            if self.enabled:self.mark_boxes.append((x+6,y+292,x+w-6,y+317,item))
-        by=y+h-32;bx=x+6;bw=w-44
-        active=self.enabled and bool(item.get('hasLabel'))
-        rounded(c,bx,by,bw,25,5,fill='white' if active else '#a3a9b5',outline='')
-        c.create_text(bx+bw/2,by+12,text='Печатать' if item.get('hasLabel') else 'Ждём этикетку',font=('Segoe UI',9,'bold'),fill=INK)
-        if active:self.hitboxes.append((bx,by,bx+bw,by+25,item))
-        elif not item.get('hasLabel'):c.create_arc(bx+4,by+5,bx+17,by+18,start=self.spinner_angle,extent=270,style='arc',outline='#199653',width=2,tags='label-spinner')
+            rounded(c,x+6,y+210,w-12,25,4,fill='#853400',outline='')
+            c.create_text(x+w/2,y+222,text='✓ Напечатано',font=('Segoe UI',9,'bold'),fill='white')
+            if self.enabled:self.mark_boxes.append((x+6,y+210,x+w-6,y+235,item))
         if not item['confirmed'] and self.on_error:
-            sy=y+266;rx=x+w-30
+            sy=y+180;rx=x+w-30
             c.create_text(x+9,sy+9,text='Не напечатано',anchor='w',font=('Segoe UI',9,'bold'),fill=fg)
             rounded(c,rx,sy,24,20,4,fill='white',outline='');c.create_text(rx+12,sy+10,text='?',font=('Segoe UI',11,'bold'),fill=INK)
             self.error_boxes.append((rx,sy,rx+24,sy+20,item))

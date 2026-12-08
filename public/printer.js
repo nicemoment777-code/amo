@@ -146,16 +146,16 @@ function render(){
 }
 function orderCard(item,archived=false){
       const card=node('article',undefined,'order '+item.deliveryService+(!archived&&selected.has(String(item.id))?' selected':'')+(!archived&&carrier==='all'&&!item.confirmed?' unprinted-overview':''));paint(card,orderColors(item));
-      const logo=node('div',undefined,'delivery-logo '+item.deliveryService);logo.setAttribute('aria-label',item.deliveryService==='yandex'?'Яндекс Доставка':'СДЭК');logo.innerHTML=item.deliveryService==='yandex'?'<b class="ya-symbol">Я</b><span>ндекс<br><small>Доставка</small></span>':item.deliveryService==='cdek'?'<b class="cdek-symbol">CDEK</b>':'';card.append(logo);
+      const logo=node('div',undefined,'delivery-logo '+item.deliveryService);logo.setAttribute('aria-label',item.deliveryService==='yandex'?'Яндекс Доставка':'СДЭК');logo.innerHTML=item.deliveryService==='yandex'?'<b class="ya-symbol">Я</b><span>ндекс<br><small>Доставка</small></span>':item.deliveryService==='cdek'?'<b class="cdek-symbol">CDEK</b>':'';
       card.title=title(item);const digits=String(item.orderNumber||item.id).replace(/\D/g,'').slice(-4);
       const heading=node('div',undefined,'cardheading');
-      const print=node('button',undefined,'printicon');print.innerHTML=printerIcon;print.title='Печатать одну этикетку';print.setAttribute('aria-label','Печатать этикетку '+title(item));print.disabled=!item.hasLabel||busy;print.dataset.unready=String(!item.hasLabel);print.onclick=action(async e=>{e.stopPropagation();await preparePrint([item],'selected',title(item));});
+      const print=node('button',undefined,'printicon');print.innerHTML=printerIcon;print.title=item.hasLabel?'Печатать одну этикетку':'Этикетка ещё не загружена';print.setAttribute('aria-label','Печатать этикетку '+title(item));print.disabled=!item.hasLabel||busy;print.dataset.unready=String(!item.hasLabel);print.onclick=action(async e=>{e.stopPropagation();await preparePrint([item],'selected',title(item));});
       const check=node('input');check.type='checkbox';check.className='order-check';check.setAttribute('aria-label','Выбрать заявку '+(item.orderNumber||item.id));check.checked=selected.has(String(item.id));check.disabled=busy;
       check.onchange=()=>{const id=String(item.id);check.checked?selected.add(id):selected.delete(id);render();};
-      heading.append(node('div',digits,'digits'),print);card.append(heading);
+      heading.append(logo,node('div',digits,'digits'),print);card.append(heading);
       const created=node('time',undefined,'created');
       const date=item.createdAt>0?new Date(item.createdAt*1000):null;
-      created.append(node('span','Создано'),node('strong',date?date.toLocaleString('ru-RU',{timeZone:'Europe/Moscow',day:'2-digit',month:'2-digit',year:'numeric',hour:'2-digit',minute:'2-digit'}).replace(',', ''):'Дата не указана'));
+      created.textContent='Создано '+(date?date.toLocaleString('ru-RU',{timeZone:'Europe/Moscow',day:'2-digit',month:'2-digit',year:'numeric',hour:'2-digit',minute:'2-digit'}).replace(',', ''):'дата не указана');
       if(Number.isFinite(item.createdAt)&&item.createdAt>0)created.dateTime=new Date(item.createdAt*1000).toISOString();
       created.title='Дата и время появления заявки';card.append(created);
       const number=node('div',undefined,'number'),copyNumber=node('button',undefined,'copy');copyNumber.innerHTML=copyIcon;copyNumber.title='Скопировать номер заказа';copyNumber.setAttribute('aria-label','Скопировать номер заказа '+(item.orderNumber||item.id));
@@ -163,7 +163,6 @@ function orderCard(item,archived=false){
       number.append(node('span',title(item)),copyNumber);card.append(number);
       const tracking=node('div',undefined,'number tracking');tracking.append(node('span',(item.deliveryService==='yandex'?'Яндекс: ':'СДЭК: ')+(item.trackingNumber||'Номер ещё не присвоен')));
       if(item.trackingNumber){const copy=node('button',undefined,'copy');copy.innerHTML=copyIcon;copy.setAttribute('aria-label','Скопировать номер доставки');copy.onclick=action(async()=>{await navigator.clipboard.writeText(item.trackingNumber);notice('Номер доставки скопирован.');});tracking.append(copy);}card.append(tracking);
-      if(!item.hasLabel&&!item.confirmed){const waiting=node('div',undefined,'label-waiting');const spinner=node('span',undefined,'loading-spinner');spinner.setAttribute('aria-hidden','true');waiting.append(spinner,document.createTextNode('Ожидаем этикетку…'));card.append(waiting);}
       if(item.stageName&&!/^документы на печать$/i.test(item.stageName.trim()))card.append(node('div',item.stageName,'crm-stage'));
       if(item.pickupAt)card.append(node('div','В ПВЗ с '+new Date(item.pickupAt*1000).toLocaleString('ru-RU',{timeZone:'Europe/Moscow'}),'crm-stage'));
       if(item.pickupDateUnavailable||item.deliveryStage==='pickup'&&!item.pickupAt)card.append(node('div','Дата прибытия в ПВЗ не получена из amoCRM','crm-stage'));

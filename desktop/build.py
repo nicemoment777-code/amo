@@ -48,7 +48,7 @@ def app_assets():
     im.save(folder/'snowbrick-printer.png')
     im.save(folder/'snowbrick-printer.ico',sizes=[(16,16),(24,24),(32,32),(48,48),(64,64),(128,128),(256,256)])
     version=ROOT/'build'/'version-info.txt';version.parent.mkdir(exist_ok=True)
-    version.write_text("VSVersionInfo(ffi=FixedFileInfo(filevers=(2,4,0,0),prodvers=(2,4,0,0),mask=0x3f,flags=0x0,OS=0x40004,fileType=0x1,subtype=0x0,date=(0,0)),kids=[StringFileInfo([StringTable('040904B0',[StringStruct('CompanyName','Снегострой'),StringStruct('FileDescription','Снегострой — модуль печати'),StringStruct('FileVersion','2.4.0.0'),StringStruct('ProductName','Снегострой'),StringStruct('ProductVersion','2.4.0'),StringStruct('OriginalFilename','SnowbrickPrinter.exe')])]),VarFileInfo([VarStruct('Translation',[1033,1200])])])",encoding='utf-8')
+    version.write_text("VSVersionInfo(ffi=FixedFileInfo(filevers=(2,5,0,0),prodvers=(2,5,0,0),mask=0x3f,flags=0x0,OS=0x40004,fileType=0x1,subtype=0x0,date=(0,0)),kids=[StringFileInfo([StringTable('040904B0',[StringStruct('CompanyName','Снегострой'),StringStruct('FileDescription','Снегострой — модуль печати'),StringStruct('FileVersion','2.5.0.0'),StringStruct('ProductName','Снегострой'),StringStruct('ProductVersion','2.5.0'),StringStruct('OriginalFilename','SnowbrickPrinter.exe')])]),VarFileInfo([VarStruct('Translation',[1033,1200])])])",encoding='utf-8')
 
 def compile_helpers():
     compiler=Path(os.environ['WINDIR'])/'Microsoft.NET'/'Framework64'/'v4.0.30319'/'csc.exe'
