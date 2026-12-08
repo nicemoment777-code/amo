@@ -61,3 +61,8 @@
 @media(max-width:1200px){.ordergrid{grid-template-columns:repeat(6,minmax(0,1fr))!important}}@media(max-width:900px){.ordergrid{grid-template-columns:repeat(4,minmax(0,1fr))!important}}@media(max-width:600px){.ordergrid{grid-template-columns:repeat(2,minmax(0,1fr))!important}}
 
 @media(min-width:1201px){#orders[data-card-scale="6"] .ordergrid{grid-template-columns:repeat(6,minmax(0,1fr))!important}#orders[data-card-scale="4"] .ordergrid{grid-template-columns:repeat(4,minmax(0,1fr))!important}}
+
+.ordergrid{grid-template-columns:repeat(6,minmax(0,1fr))!important}.delivery-logo{height:21px;min-height:21px;font-size:9.5px;line-height:8px;padding:2px 4px;align-self:flex-start}.delivery-logo small{font-size:5px}.ya-symbol{font-size:16.5px;line-height:16px}.cdek-symbol{font-size:13.5px;letter-spacing:-1px}
+.order .created{padding:6px;font-size:12px}.order .created strong{font-size:13px;white-space:nowrap}.order .skuline{font-size:17px;line-height:1.3}.order .skuline span{display:block;overflow:visible;-webkit-line-clamp:unset}
+.print-status-row{display:flex;align-items:center;gap:6px}.print-status-row .statusmark.pending{flex:1;margin:0;font-size:12px;padding:6px}.order .reason-icon{font-size:16px;font-weight:bold;min-width:28px;min-height:28px;background:white;color:#142346}.order .mark-printed{background:#853400;color:white;font-size:12px;padding:8px}.order .cardactions.printed{background:#0fbd43}
+@media(max-width:900px){.ordergrid{grid-template-columns:repeat(4,minmax(0,1fr))!important}}@media(max-width:600px){.ordergrid{grid-template-columns:repeat(2,minmax(0,1fr))!important}}

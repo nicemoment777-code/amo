@@ -155,7 +155,7 @@ function orderCard(item,archived=false){
       heading.append(node('div',digits,'digits'),print);card.append(heading);
       const created=node('time',undefined,'created');
       const date=item.createdAt>0?new Date(item.createdAt*1000):null;
-      created.append(node('span','Создано'),node('strong',date?date.toLocaleTimeString('ru-RU',{timeZone:'Europe/Moscow',hour:'2-digit',minute:'2-digit'}):'—'),node('strong',date?date.toLocaleDateString('ru-RU',{timeZone:'Europe/Moscow'}):'Дата не указана'));
+      created.append(node('span','Создано'),node('strong',date?date.toLocaleString('ru-RU',{timeZone:'Europe/Moscow',day:'2-digit',month:'2-digit',year:'numeric',hour:'2-digit',minute:'2-digit'}).replace(',', ''):'Дата не указана'));
       if(Number.isFinite(item.createdAt)&&item.createdAt>0)created.dateTime=new Date(item.createdAt*1000).toISOString();
       created.title='Дата и время появления заявки';card.append(created);
       const number=node('div',undefined,'number'),copyNumber=node('button',undefined,'copy');copyNumber.innerHTML=copyIcon;copyNumber.title='Скопировать номер заказа';copyNumber.setAttribute('aria-label','Скопировать номер заказа '+(item.orderNumber||item.id));
@@ -164,7 +164,7 @@ function orderCard(item,archived=false){
       const tracking=node('div',undefined,'number tracking');tracking.append(node('span',(item.deliveryService==='yandex'?'Яндекс: ':'СДЭК: ')+(item.trackingNumber||'Номер ещё не присвоен')));
       if(item.trackingNumber){const copy=node('button',undefined,'copy');copy.innerHTML=copyIcon;copy.setAttribute('aria-label','Скопировать номер доставки');copy.onclick=action(async()=>{await navigator.clipboard.writeText(item.trackingNumber);notice('Номер доставки скопирован.');});tracking.append(copy);}card.append(tracking);
       if(!item.hasLabel&&!item.confirmed){const waiting=node('div',undefined,'label-waiting');const spinner=node('span',undefined,'loading-spinner');spinner.setAttribute('aria-hidden','true');waiting.append(spinner,document.createTextNode('Ожидаем этикетку…'));card.append(waiting);}
-      if(item.stageName)card.append(node('div',item.stageName,'crm-stage'));
+      if(item.stageName&&!/^документы на печать$/i.test(item.stageName.trim()))card.append(node('div',item.stageName,'crm-stage'));
       if(item.pickupAt)card.append(node('div','В ПВЗ с '+new Date(item.pickupAt*1000).toLocaleString('ru-RU',{timeZone:'Europe/Moscow'}),'crm-stage'));
       if(item.pickupDateUnavailable||item.deliveryStage==='pickup'&&!item.pickupAt)card.append(node('div','Дата прибытия в ПВЗ не получена из amoCRM','crm-stage'));
       if(workflowStatus(item)==='errors')card.append(node('div',item.reasons?.join(' ')||item.statusText||'Печать не выполнена. Откройте причину.','print-error-summary'));
@@ -172,8 +172,8 @@ function orderCard(item,archived=false){
       card.append(sku);
       const buttons=node('div',undefined,'cardactions');
       if(item.confirmed){buttons.classList.add('printed');const mark=node('span','✓','statusmark ok');mark.title=item.statusText;buttons.append(mark,node('span','Напечатано','printed-label'));}
-      else{const mark=node('span',/не.*подтвержден|нет подтверждения/i.test(item.statusText)?'Не подтверждено':'Не напечатано','statusmark pending');mark.title=item.statusText;card.append(mark);}
-      const reason=node('button','Причина');reason.onclick=e=>{e.stopPropagation();$('reasons').replaceChildren(node('h3',title(item)),...item.reasons.map(t=>node('p',t)));$('reasonDialog').showModal();};if(!item.confirmed){buttons.append(reason);const mark=node('button','✓ Напечатано','mark-printed');mark.title='Уже распечатали отдельно — перенести в архив';mark.disabled=busy;
+      else{const mark=node('span',/не.*подтвержден|нет подтверждения/i.test(item.statusText)?'Не подтверждено':'Не напечатано','statusmark pending');mark.title=item.statusText;const row=node('div',undefined,'print-status-row');row.append(mark);card.append(row);}
+      const reason=node('button','?','reason-icon');reason.onclick=e=>{e.stopPropagation();$('reasons').replaceChildren(node('h3',title(item)),...item.reasons.map(t=>node('p',t)));$('reasonDialog').showModal();};reason.setAttribute('aria-label','Причина отсутствия печати');if(!item.confirmed){card.querySelector('.print-status-row').append(reason);const mark=node('button','✓ Напечатано','mark-printed');mark.title='Уже распечатали отдельно — перенести в архив';mark.disabled=busy;
         mark.onclick=action(async e=>{e.stopPropagation();mark.disabled=true;try{const r=await fetch('/api/printing/mark-printed',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({id:item.id})});if(!r.ok)throw Error('Не удалось сохранить отметку. Повторите после восстановления связи.');await refresh(true);notice('Заявка отмечена как напечатанная и перенесена в архив.');}finally{mark.disabled=false;}});buttons.append(mark);}if(item.hasLabel){const pdf=node('a','PDF');pdf.href='/api/browser/label/'+item.id;pdf.download='label-'+item.id+'.pdf';pdf.onclick=e=>e.stopPropagation();buttons.append(pdf);}
       card.append(buttons);
 
@@ -293,7 +293,7 @@ $('startup').onchange=action(()=>command('startup',{enabled:$('startup').checked
 $('journalSearch').oninput=renderJournal;$('refreshJournal').onclick=action(async()=>{await refresh(true);renderJournal();});
 $('logout').onclick=action(async()=>{await fetch('/api/auth/logout',{method:'POST',headers:{'Content-Type':'application/json'},body:'{}'});location.assign('/login');});
 $('activateHere').onclick=action(connectLocal);
-const applyCardScale=value=>{$('orders').dataset.cardScale=['4','6','8'].includes(value)?value:'8';$('cardScale').value=$('orders').dataset.cardScale;};applyCardScale('8');$('cardScale').onchange=()=>applyCardScale($('cardScale').value);
+const applyCardScale=value=>{$('orders').dataset.cardScale=['4','6','8'].includes(value)?value:'6';$('cardScale').value=$('orders').dataset.cardScale;};applyCardScale('6');$('cardScale').onchange=()=>applyCardScale($('cardScale').value);
 await refresh().catch(e=>notice(e.message,true));connectLocal();setInterval(renewActivity,10000);setInterval(()=>{if(!busy)refresh().catch(()=>notice('Нет связи с сайтом. Показаны сохранённые карточки.',true));},60000);
 
 async function prepareBrowserPdf(ids){

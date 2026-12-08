@@ -881,8 +881,8 @@ def self_test():
     grid_probe[0]['orderNumber']='00001234'
     app.board.set_groups(order_groups(grid_probe,timestamp,timestamp,{})); root.update_idletasks()
     assert {app.board.canvas.itemcget(v,'fill') for v in app.board.canvas.find_withtag('carrier-border')}=={'#169b50'}
-    assert len({round(value[0]) for value in app.board.hitboxes})==8
-    assert len({round(value[1]) for value in app.board.hitboxes})==2
+    assert len({round(value[0]) for value in app.board.hitboxes})==6
+    assert len({round(value[1]) for value in app.board.hitboxes})==3
     # All 8 columns stay inside the actual canvas; the border has equal insets.
     for window_width in (1120,1211,1440):
         root.geometry(f'{window_width}x1000'); root.update_idletasks(); app.board.draw()
@@ -905,8 +905,8 @@ def self_test():
     with patch.object(root,'clipboard_clear') as clear, patch.object(root,'clipboard_append') as copy:
         app.copy_article({'composition':'Товар (LONG_ARTICLE_NOT_TRUNCATED); Другой (B)'})
         clear.assert_called_once(); copy.assert_called_once_with('B; LONG_ARTICLE_NOT_TRUNCATED')
-    assert len({round(value[0]) for value in app.board.hitboxes})==8
-    assert len({round(value[1]) for value in app.board.hitboxes})==1
+    assert len({round(value[0]) for value in app.board.hitboxes})==6
+    assert len({round(value[1]) for value in app.board.hitboxes})==2
     app.catalog=samples; app.tabs.select(0); root.update(); app.render()
     assert len(app.tabs.tabs())==8 and len(app.visible_cards)==8
     assert not app.article_filters.winfo_manager() and not app.article_refresh.winfo_manager()

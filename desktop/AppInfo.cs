@@ -3,5 +3,5 @@ using System.Reflection;
 [assembly: AssemblyDescription("Windows 10/11 x64. Запуск вручную. Печать из открытого кабинета.")]
 [assembly: AssemblyCompany("Снегострой")]
 [assembly: AssemblyProduct("Снегострой")]
-[assembly: AssemblyVersion("2.3.0.0")]
-[assembly: AssemblyFileVersion("2.3.0.0")]
+[assembly: AssemblyVersion("2.4.0.0")]
+[assembly: AssemblyFileVersion("2.4.0.0")]
