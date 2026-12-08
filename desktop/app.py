@@ -23,6 +23,7 @@ from urllib.request import Request, build_opener, HTTPRedirectHandler, ProxyHand
 import webbrowser
 import winreg
 from profile_paths import profile_paths
+from power_awake import set_system_awake
 
 for option,variable in [('--profile-home','SNOWBRICK_HOME'),('--printing-data','SNOWBRICK_DATA_DIR')]:
     if option in sys.argv:
@@ -488,7 +489,19 @@ class App:
                 self.ui(lambda:self.archive_status.set('PDF: не удалось сохранить архив. Проверьте доступ к рабочему столу и свободное место.'))
             finally: self.archive_lock.release()
         self.background(work)
+    def sync_power_state(self,enabled):
+        try:
+            set_system_awake(enabled)
+            self.power_state_requested=enabled
+            self.power_state_error_reported=False
+        except OSError:
+            if not getattr(self,'power_state_error_reported',False):
+                self.power_state_error_reported=True
+                self.note('Windows не удалось удержать компьютер активным. Автопечать продолжится, но система может уснуть.')
+
     def periodic_view(self):
+        if self.auto_print.get() != getattr(self,'power_state_requested',False):
+            self.sync_power_state(self.auto_print.get())
         if not self.busy: self.reload()
         self.root.after(60000,self.periodic_view)
     def settings(self):
@@ -644,7 +657,7 @@ class App:
             if not resume: set_auto_print(self.worker.DATA,True,enabled_from=enabled_from)
         except OSError:
             self.auto_print.set(auto_print_enabled(self.worker.DATA)); return self.note('Не удалось сохранить включение автоматической печати.')
-        self.running=True; self.auto_print.set(True); self.stop_event.clear(); self.save(); self.note('Автоматическая печать включена. Печатаются только заявки, созданные после включения. Печать разрешена только при открытом кабинете на этом компьютере. Интервал проверки выбирается рядом с переключателем.')
+        self.running=True; self.auto_print.set(True); self.stop_event.clear(); self.sync_power_state(True); self.save(); self.note('Автоматическая печать включена. Печатаются только заявки, созданные после включения. Печать разрешена только при открытом кабинете на этом компьютере. Интервал проверки выбирается рядом с переключателем.')
         if '--panel-only' in sys.argv: return
         def loop():
             last_check=float('-inf');previous_lease=None
@@ -666,7 +679,7 @@ class App:
         try: set_auto_print(self.worker.DATA,False)
         except OSError:
             self.auto_print.set(auto_print_enabled(self.worker.DATA)); return self.note('Не удалось сохранить отключение автоматической печати. Повторите действие.')
-        self.running=False; self.auto_print.set(False); self.stop_event.set(); self.save(); self.note('Автоматическая печать выключена. Уже отправленные задания остаются в очереди Windows.')
+        self.running=False; self.auto_print.set(False); self.stop_event.set(); self.sync_power_state(False); self.save(); self.note('Автоматическая печать выключена. Уже отправленные задания остаются в очереди Windows.')
     def toggle_auto_print(self):
         if self.auto_print.get(): self.start()
         else: self.stop()
@@ -825,6 +838,9 @@ class App:
         if self.printer_panel and self.printer_panel.dirty and not self.printer_panel.save(True):
             self.root.after(300,self.exit_agent);return
         self.exit_finalized=True;self.closing.set()
+        try:set_system_awake(False)
+        except OSError:pass
+        self.power_state_requested=False
         if self.tray:self.tray.close()
         self.root.destroy()
     def close(self):
