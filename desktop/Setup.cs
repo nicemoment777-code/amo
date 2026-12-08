@@ -39,7 +39,16 @@ class Setup {
     string connection = personal ? "Подключение к вашему аккаунту уже включено. Вход и код не нужны. После установки выберите принтеры в настройках." : "Ключи подключаются отдельно после установки.";
     if (!check && MessageBox.Show("Установить личное приложение печати Снегострой?\n\n"+connection+"\nWindows 10/11 x64. Все библиотеки включены. Запуск только вручную; автозапуск не включается.", "Снегострой — установка", MessageBoxButtons.YesNo, MessageBoxIcon.Question) != DialogResult.Yes) return;
     try {
-      if (!check && Process.GetProcessesByName("SnowbrickPrinter").Length > 0) throw new Exception("Завершите модуль: Настройки → Общие настройки → Завершить модуль. Затем повторите обновление.");
+      if (!check && Process.GetProcessesByName("SnowbrickPrinter").Length > 0) {
+        string home=Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),"SnowbrickPrinter");
+        using(var profile=Microsoft.Win32.Registry.CurrentUser.OpenSubKey(@"Software\SnowbrickPrinter"))if(profile!=null)home=profile.GetValue("ProfileHome") as string ?? home;
+        Directory.CreateDirectory(home);File.WriteAllText(Path.Combine(home,"exit-for-update.request"),"update");
+        foreach(var process in Process.GetProcessesByName("SnowbrickPrinter")) {
+          // Older modules do not understand the request: leave them running rather than killing a print.
+          if(!process.WaitForExit(15000)){File.Delete(Path.Combine(home,"exit-for-update.request"));throw new Exception("Модуль ещё работает. Дождитесь текущей печати, затем значок принтера возле часов → Завершить. Повторите установку. История сохранена.");}
+        }
+        File.Delete(Path.Combine(home,"exit-for-update.request"));
+      }
       Directory.CreateDirectory(dest);
       using (Stream payload = Assembly.GetExecutingAssembly().GetManifestResourceStream("payload.zip"))
       using (ZipArchive archive = new ZipArchive(payload, ZipArchiveMode.Read)) {
@@ -87,6 +96,10 @@ class Setup {
       config["startup"]=false;File.WriteAllText(configPath,serializer.Serialize(config),new UTF8Encoding(false));
 
       if (MessageBox.Show("Установка завершена. Открыть приложение?", "Снегострой", MessageBoxButtons.YesNo) == DialogResult.Yes) Process.Start(exe,profileArgs);
-    } catch (Exception e) { if (check) Environment.Exit(1); else MessageBox.Show(e.Message,"Не удалось установить",MessageBoxButtons.OK,MessageBoxIcon.Error); }
+    } catch (Exception e) {
+      string log=Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),"SnowbrickPrinter","installer-error.txt");
+      try{Directory.CreateDirectory(Path.GetDirectoryName(log));File.WriteAllText(log,DateTime.UtcNow.ToString("o")+"\n"+e.GetType().Name+"\n"+e.Message);}catch{}
+      if (check) Environment.Exit(1); else MessageBox.Show(e.Message+"\n\nДиагностика: "+log,"Не удалось установить",MessageBoxButtons.OK,MessageBoxIcon.Error);
+    }
   }
 }

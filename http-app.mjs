@@ -37,7 +37,7 @@ export function createApp({sync, auth, webhookSecret, amocrm, printAgentHash = '
           if (!result.url) return json(409,{error:'В заявке нет ссылки на PDF этикетки. Заполните поле этикетки в amoCRM и обновите карточки.'});
           const url = new URL(result.url);
           if (url.protocol !== 'https:' || url.port || url.username || url.password || !labelHosts.includes(url.hostname)) return json(400, {error: 'Домен этикетки ещё не разрешён для печати'});
-          const response = await labelDownload(url);
+          const response = await labelDownload(url,{service:result.item.deliveryService});
           if(response.status===404)return json(409,{error:'Файл этикетки по ссылке amoCRM не найден (404). Обновите этикетку в amoCRM и повторите подготовку PDF.'});
           if (!response.ok) return json(502, {error: 'Хранилище этикеток вернуло ошибку '+response.status+'. Попробуйте позже или обновите ссылку в amoCRM.'});
           const reader = response.body.getReader(); const chunks = []; let length = 0;
@@ -208,7 +208,7 @@ export function createApp({sync, auth, webhookSecret, amocrm, printAgentHash = '
           const from=Number(new URL(req.url,'http://localhost').searchParams.get('from'));
           if(!Number.isSafeInteger(from)||from<0||from>253402289999)return json(400,{error:'Некорректная дата'});
           let cached=catalogs.get(from);
-          if(!cached || Date.now()-cached.at>15000) {
+          if(!cached || Date.now()-cached.at>=60000) {
             if(catalogs.size>=8)catalogs.delete(catalogs.keys().next().value);
             cached={at:Date.now(),promise:amocrm.printCandidates(from,false,{details:true})};catalogs.set(from,cached);
             cached.promise.catch(()=>catalogs.delete(from));

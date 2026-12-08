@@ -87,7 +87,7 @@ export async function createAmoCrm(file, origin, {fetcher = fetch, now = Date.no
       .flatMap(f => f.values || []).map(v => v.value)
       .find(value => (typeof value === 'string' && value.trim()) || (typeof value === 'number' && Number.isSafeInteger(value)));
     const orderNumber = orderValue('ORDERID') ?? orderValue('Номер заказа');
-    const trackingNumber = orderValue('delivery track number') ?? orderValue('delivery_track_number') ?? orderValue('tracking number') ?? orderValue('Трек-номер') ?? orderValue('Номер трекинга');
+    const trackingNumber = orderValue('delivery track number') ?? orderValue('delivery_track_number') ?? orderValue('tracking number') ?? orderValue('Трек-номер') ?? orderValue('Номер трекинга') ?? orderValue(deliveryService==='cdek'?'Номер накладной СДЭК':'Номер заказа Яндекс') ?? orderValue(deliveryService==='cdek'?'CDEK_NUMBER':'YANDEX_ORDER_ID') ?? orderValue('Номер накладной');
     const stageName=statusNames.get(lead.status_id)||'',stage=deliveryStage(stageName);
     return {id: lead.id, shipped: shippedStatuses.has(lead.status_id)||!!stage, statusId:lead.status_id, stageName, deliveryStage:stage, orderNumber: orderNumber == null ? null : String(orderNumber).trim(), trackingNumber: trackingNumber == null ? null : String(trackingNumber).trim(), deliveryService, createdAt: lead.created_at, pipelineId: lead.pipeline_id, packageWeight: packageWeight(lead), composition, articleSource, hasLabel: Boolean(labelHost), labelHost};
   }

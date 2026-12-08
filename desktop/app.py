@@ -253,7 +253,7 @@ class App:
             except OSError:self.tray=None
             from browser_bridge import BrowserBridge
             self.browser_bridge=BrowserBridge(self); self.browser_bridge.start()
-            self.background(self.refresh_printers); self.reload(); root.after(300000,self.periodic_view)
+            self.background(self.refresh_printers); self.reload(); root.after(60000,self.periodic_view)
             if not self.article_catalog: root.after(600,lambda:self.refresh_articles(True))
             if not self.config.get('paired') and '--panel-only' not in sys.argv:
                 root.after(400,self.show_login)
@@ -270,6 +270,9 @@ class App:
             except queue.Empty: break
             try: callback()
             except Exception: self.note('Не удалось прочитать или обновить панель. Проверьте локальный журнал; история не сбрасывалась.')
+        exit_request=HOME/'exit-for-update.request'
+        if not self.smoke and exit_request.exists():
+            exit_request.unlink(missing_ok=True); self.exit_agent(); return
         show_request=HOME/'show-window.request'
         if not self.smoke and show_request.exists():
             show_request.unlink(missing_ok=True); self.root.deiconify(); self.root.lift(); self.open_recent()
@@ -487,7 +490,7 @@ class App:
         self.background(work)
     def periodic_view(self):
         if not self.busy: self.reload()
-        self.root.after(300000,self.periodic_view)
+        self.root.after(60000,self.periodic_view)
     def settings(self):
         if self.settings_window and self.settings_window.winfo_exists():
             self.refresh_journal(); self.settings_window.deiconify(); return self.settings_window.lift()
@@ -878,9 +881,9 @@ def self_test():
     grid_probe[0]['orderNumber']='00001234'
     app.board.set_groups(order_groups(grid_probe,timestamp,timestamp,{})); root.update_idletasks()
     assert {app.board.canvas.itemcget(v,'fill') for v in app.board.canvas.find_withtag('carrier-border')}=={'#169b50'}
-    assert len({round(value[0]) for value in app.board.hitboxes})==12
+    assert len({round(value[0]) for value in app.board.hitboxes})==8
     assert len({round(value[1]) for value in app.board.hitboxes})==2
-    # All 12 columns stay inside the actual canvas; the border has equal insets.
+    # All 8 columns stay inside the actual canvas; the border has equal insets.
     for window_width in (1120,1211,1440):
         root.geometry(f'{window_width}x1000'); root.update_idletasks(); app.board.draw()
         c=app.board.canvas
@@ -897,7 +900,7 @@ def self_test():
     app.board.set_groups(order_groups(samples,timestamp,timestamp,{}))
     root.update_idletasks()
     assert len(app.board.hitboxes)==8
-    assert len(app.board.copy_boxes)==8
+    assert len(app.board.copy_boxes)==0
     assert len(app.board.number_boxes)==8 and len(app.board.mark_boxes)==8
     with patch.object(root,'clipboard_clear') as clear, patch.object(root,'clipboard_append') as copy:
         app.copy_article({'composition':'Товар (LONG_ARTICLE_NOT_TRUNCATED); Другой (B)'})
@@ -976,5 +979,5 @@ if __name__=='__main__':
                 App(root); root.mainloop()
             except Exception as error:
                 # Record only the exception class and missing module, never order data or keys.
-                (HOME/'startup-error.json').write_text(json.dumps({'type':type(error).__name__,'module':getattr(error,'name',None)}),encoding='utf-8')
+                (HOME/'startup-error.json').write_text(json.dumps({'type':type(error).__name__,'module':getattr(error,'name',None),'message':str(error)},ensure_ascii=False),encoding='utf-8')
                 root.withdraw(); messagebox.showerror(TITLE,'Не удалось открыть приложение. Проверьте права доступа и переустановите его.'); root.destroy()
