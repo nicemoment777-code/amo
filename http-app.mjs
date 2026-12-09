@@ -126,7 +126,7 @@ export function createApp({sync, auth, webhookSecret, amocrm, printAgentHash = '
         if (auth.enabled){presence.releaseSession(sessionId(req));res.setHeader('Set-Cookie', auth.logout(req));}
         return json(200, {ok: true});
       }
-      const session = auth.session(req);
+      const session = auth.session(req,res);
       if (amocrm && path === callbackPath) {
         if (req.method !== 'GET') return json(405, {error: 'Требуется GET'});
         const params = new URL(req.url, 'http://localhost').searchParams;
@@ -142,11 +142,11 @@ export function createApp({sync, auth, webhookSecret, amocrm, printAgentHash = '
       }
       if(browserControl&&path.startsWith('/api/browser/presence/')&&req.method==='POST'){
         const body=await readJson(req,2048),key=sessionId(req);
-        if(path.endsWith('/acquire')){
+        if(path.endsWith('/acquire')||path.endsWith('/resume')){
           if(!/^[a-f0-9]{32}$/.test(body.localClient||''))return json(409,{error:'Подключите модуль на этом компьютере'});
           const local=browserControl.list().find(v=>v.online&&v.id.endsWith(':'+body.localClient));
           if(!local)return json(409,{error:'Модуль этого компьютера не на связи. Обновите и запустите его.'});
-          return json(200,presence.acquire(key,body.client,local.id));
+          return json(200,path.endsWith('/resume')?presence.resume(key,body.client,local.id):presence.acquire(key,body.client,local.id));
         }
         if(path.endsWith('/renew'))return json(200,presence.renew(key,body.client,body.lease));
         if(path.endsWith('/release'))return json(200,presence.release(key,body.client,body.lease));

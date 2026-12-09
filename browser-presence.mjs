@@ -10,8 +10,12 @@ export function createBrowserPresence({now=Date.now,ttl=90000,sessionActive=()=>
       return {...view(client),lease:owner.lease};
     },
     renew(session,client,lease){
-      if(!owner||owner.session!==session||owner.client!==client||owner.lease!==lease||!sessionActive(session))return {active:false};
+      if(!owner||owner.session!==session||owner.client!==client||owner.lease!==lease||!sessionActive(session))return {active:false,recoverable:!owner};
       owner.until=now()+ttl;return {...view(client),lease:owner.lease};
+    },
+    resume(session,client,device){
+      if(owner)return {active:false,recoverable:false};
+      return this.acquire(session,client,device);
     },
     release(session,client,lease){if(owner&&owner.session===session&&owner.client===client&&owner.lease===lease)owner=null;return {active:false};},
     releaseSession(session){if(owner?.session===session)owner=null;},

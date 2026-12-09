@@ -1,5 +1,8 @@
 import {randomBytes, scrypt as scryptCallback, timingSafeEqual, createHash} from 'node:crypto';
 import {promisify} from 'node:util';
+import {readFileSync,writeFileSync,renameSync,mkdirSync,chmodSync} from 'node:fs';
+import {dirname} from 'node:path';
+import {fileURLToPath} from 'node:url';
 
 const scrypt = promisify(scryptCallback);
 const digest = value => createHash('sha256').update(value).digest();
@@ -12,7 +15,15 @@ export async function hashPassword(password) {
   return `scrypt$${salt}$${key.toString('hex')}`;
 }
 
-export function createAuth(env = process.env, {now = Date.now, lifetime = 12 * 60 * 60 * 1000} = {}) {
+export async function preservePasswordHash(password,previous) {
+  if(typeof password==='string'&&password.length<=256&&/^scrypt\$[a-f0-9]{32}\$[a-f0-9]{128}$/.test(previous||'')){
+    const [,salt,expected]=previous.split('$');
+    if(timingSafeEqual(await scrypt(password,salt,64),Buffer.from(expected,'hex')))return previous;
+  }
+  return hashPassword(password);
+}
+
+export function createAuth(env = process.env, {now = Date.now, lifetime = 365 * 24 * 60 * 60 * 1000, rolling = true, sessionFile = null} = {}) {
   const username = env.DASHBOARD_USERNAME;
   const hash = env.DASHBOARD_PASSWORD_HASH;
   const origin = env.APP_ORIGIN;
@@ -25,6 +36,25 @@ export function createAuth(env = process.env, {now = Date.now, lifetime = 12 * 6
   const secure = url.protocol === 'https:';
   const cookieName = secure ? '__Host-amo_session' : 'amo_session';
   const sessions = new Map(), attempts = new Map();
+  const storePath=sessionFile instanceof URL?fileURLToPath(sessionFile):sessionFile;
+  const configuration=digest(JSON.stringify([username,hash,origin])).toString('hex');
+  const renewalInterval=Math.min(24*60*60*1000,lifetime/4);
+  function persist(){
+    if(!storePath)return;
+    mkdirSync(dirname(storePath),{recursive:true,mode:0o700});
+    const temp=storePath+'.tmp';
+    writeFileSync(temp,JSON.stringify({version:1,configuration,sessions:[...sessions]}),{mode:0o600});chmodSync(temp,0o600);renameSync(temp,storePath);
+  }
+  if(storePath){
+    try{
+      const saved=JSON.parse(readFileSync(storePath,'utf8'));chmodSync(storePath,0o600);
+      if(saved.version!==1||!Array.isArray(saved.sessions))throw Error('Invalid session store');
+      if(saved.configuration===configuration)for(const entry of saved.sessions){
+        if(!Array.isArray(entry)||entry.length!==2||!/^[a-f0-9]{64}$/.test(entry[0])||!Number.isFinite(entry[1]?.expires)||!Number.isFinite(entry[1]?.renewedAt))throw Error('Invalid session entry');
+        if(entry[1].expires>now())sessions.set(entry[0],entry[1]);
+      }
+    }catch(error){if(error.code!=='ENOENT')throw new Error('Не удалось прочитать сохранённые сессии входа');}
+  }
   const windowMs = 15 * 60 * 1000;
   let globalAttempts = {until: 0, count: 0};
   const cookie = (token, seconds) => `${cookieName}=${token}; Path=/; HttpOnly; SameSite=Lax; Max-Age=${seconds}${secure ? '; Secure' : ''}`;
@@ -40,9 +70,14 @@ export function createAuth(env = process.env, {now = Date.now, lifetime = 12 * 6
     enabled, origin,
     sessionId(req){const key=sessionKey(req),value=sessions.get(key);return value&&value.expires>now()?key:null;},
     sessionActive(key){const value=sessions.get(key);return !!(value&&value.expires>now());},
-    session(req) {
+    session(req,res) {
       const key = sessionKey(req), value = sessions.get(key);
       if (!value || value.expires <= now()) { sessions.delete(key); return null; }
+      if(rolling&&res&&now()-value.renewedAt>=renewalInterval){
+        value.expires=now()+lifetime;value.renewedAt=now();persist();
+        const token=(req.headers.cookie||'').split(';').map(v=>v.trim()).find(v=>v.startsWith(cookieName+'='))?.slice(cookieName.length+1);
+        res.setHeader('Set-Cookie',cookie(token,Math.floor(lifetime/1000)));
+      }
       return {username};
     },
     async login(req, body) {
@@ -61,9 +96,9 @@ export function createAuth(env = process.env, {now = Date.now, lifetime = 12 * 6
       sessions.delete(sessionKey(req));
       if (sessions.size >= 100) sessions.delete(sessions.keys().next().value);
       const token = randomBytes(32).toString('base64url');
-      sessions.set(digest(token).toString('hex'), {expires: now() + lifetime});
+      sessions.set(digest(token).toString('hex'), {expires: now() + lifetime,renewedAt:now()});persist();
       return {status: 200, cookie: cookie(token, Math.floor(lifetime / 1000))};
     },
-    logout(req) { sessions.delete(sessionKey(req)); return cookie('', 0); }
+    logout(req) { sessions.delete(sessionKey(req));persist(); return cookie('', 0); }
   };
 }

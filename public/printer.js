@@ -7,7 +7,7 @@ let snapshot=null,devices=[],device='',carrier='all',status='new',query='',selec
 let visible=[],deliveryItems=[],allPeriod=[],cloud=null,cloudAt=0,cloudFrom=null,verified=false;
 let archiveMode=false;
 let archiveCatalog=[],archiveLoaded=false,archiveLoading=false,archiveHistory={printed:{},uncertain:{}};
-let localClient=null,browserLease=null,connectingLocal=false;
+let localClient=null,browserLease=null,connectingLocal=false,shouldResume=false;
 const pageClient=crypto.randomUUID().replaceAll('-','');
 function activityStatus(text){$('browserActivityText').textContent=text;const active=browserLease?.active===true;$('activateHere').disabled=connectingLocal||active;$('activateHere').textContent=active?'Этот компьютер активен':'Печатать на этом компьютере';}
 async function connectLocal(){
@@ -18,6 +18,7 @@ async function connectLocal(){
     const identity=await response.json();if(!/^[a-f0-9]{32}$/.test(identity.client||''))throw Error('Обновите модуль Windows');
     localClient=identity.client;
     browserLease=await api('presence/acquire',{client:pageClient,localClient});device=browserLease.device;
+    shouldResume=true;
     localStorage.setItem('snowbrick-device',device);await refresh(true);
     activityStatus('Печать разрешена только на этом компьютере, пока открыт кабинет.');
   }catch{browserLease=null;device='';activityStatus('Запустите обновлённый модуль на этом ПК и разрешите сайту локальный доступ. Другие компьютеры не выбираются автоматически.');}
@@ -25,7 +26,10 @@ async function connectLocal(){
 }
 async function renewActivity(){
   if(!browserLease?.lease)return;
-  try{const state=await api('presence/renew',{client:pageClient,lease:browserLease.lease});browserLease={...browserLease,...state};
+  try{let state=await api('presence/renew',{client:pageClient,lease:browserLease.lease});
+    if(!state.active&&state.recoverable&&shouldResume&&localClient)state=await api('presence/resume',{client:pageClient,localClient});
+    if(!state.active&&!state.recoverable)shouldResume=false;
+    browserLease={...browserLease,...state};
     activityStatus(state.active?'Печать разрешена на этом компьютере, пока открыт кабинет.':'Печать передана другому кабинету. Для возврата нажмите кнопку справа.');
   }catch{browserLease.active=false;activityStatus('Нет подтверждения от сайта. Печать приостановлена.');}
   renderDisabled();

@@ -1,8 +1,11 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {once} from 'node:events';
-import {createAuth, hashPassword} from './auth.mjs';
+import {createAuth, hashPassword,preservePasswordHash} from './auth.mjs';
 import {createApp} from './http-app.mjs';
+import {mkdtemp,readFile,writeFile,rm} from 'node:fs/promises';
+import {tmpdir} from 'node:os';
+import {join} from 'node:path';
 
 const password = 'test-only-password-12345';
 const hash = await hashPassword(password);
@@ -103,4 +106,28 @@ test('owner-selected six-character password survives hashing and login',async()=
   assert.equal((await auth.login(req,{username:'admin',password:chosen})).status,200);
   assert.equal((await auth.login(req,{username:'admin',password:'wrong!'})).status,401);
   await assert.rejects(hashPassword('short'));
+});
+
+test('persistent rolling sessions survive restart and renew their cookie; logout and password changes revoke them',async t=>{
+  const folder=await mkdtemp(join(tmpdir(),'amo-session-'));t.after(()=>rm(folder,{recursive:true,force:true}));
+  const sessionFile=join(folder,'sessions.json');let clock=0;
+  const options={sessionFile,now:()=>clock,lifetime:4000};
+  let auth=createAuth(config,options);
+  const loginReq={headers:{},socket:{remoteAddress:'127.0.0.1'}};
+  const signed=await auth.login(loginReq,{username:'admin',password});const cookie=signed.cookie.split(';')[0],token=cookie.split('=')[1];
+  assert.doesNotMatch(await readFile(sessionFile,'utf8'),new RegExp(token+'|'+password));
+  auth=createAuth(config,options);const req={headers:{cookie}},headers={};const res={setHeader:(key,value)=>headers[key]=value};
+  for(clock=1000;clock<=20000;clock+=1000){assert.ok(auth.session(req,res));assert.match(headers['Set-Cookie'],/Max-Age=4/);}
+  auth=createAuth(config,options);assert.ok(auth.session(req));
+  auth.logout(req);assert.equal(createAuth(config,options).session(req),null);
+  const next=await auth.login(loginReq,{username:'admin',password});const nextReq={headers:{cookie:next.cookie.split(';')[0]}};
+  assert.ok(createAuth(config,options).session(nextReq));
+  assert.equal(createAuth({...config,DASHBOARD_PASSWORD_HASH:await hashPassword('new-test-only-password')},options).session(nextReq),null);
+  await writeFile(sessionFile,'broken');assert.throws(()=>createAuth(config,options),/сессии/);
+});
+
+test('deployment preserves the existing salt for unchanged credentials, but changing password rotates it',async()=>{
+  assert.equal(await preservePasswordHash(password,hash),hash);
+  const changed=await preservePasswordHash('different-test-password',hash);assert.notEqual(changed,hash);
+  assert.equal(await preservePasswordHash('different-test-password',changed),changed);
 });

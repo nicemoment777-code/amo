@@ -91,7 +91,7 @@ class BackgroundWindowTests(unittest.TestCase):
             data=Path(folder);set_auto_print(data,True,enabled_from=100)
             original=(data/'auto-print.json').read_bytes()
             app=SimpleNamespace(running=False,thread=None,worker=SimpleNamespace(DATA=data),
-                printer=Mock(),printer_names=['Test printer'],auto_print=Mock(),stop_event=threading.Event(),save=Mock(),note=Mock(),pass_once=Mock())
+                printer=Mock(),printer_names=['Test printer'],auto_print=Mock(),stop_event=threading.Event(),save=Mock(),note=Mock(),pass_once=Mock(),sync_power_state=Mock())
             app.printer.get.return_value='Test printer'
             with patch('app.threading.Thread'):App.start(app,resume=True)
             self.assertEqual((data/'auto-print.json').read_bytes(),original)

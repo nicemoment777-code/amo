@@ -1,7 +1,7 @@
 // Run as root on the VPS. Never print the password or password hash.
 import {readFile, writeFile, chmod, appendFile} from 'node:fs/promises';
 import {randomBytes} from 'node:crypto';
-import {hashPassword} from '../auth.mjs';
+import {preservePasswordHash} from '../auth.mjs';
 const domain = process.argv[2];
 if (!/^[a-z0-9.-]+$/i.test(domain || '')) throw new Error('Invalid domain');
 const file = '/root/amo-dashboard-credentials.json';
@@ -17,7 +17,10 @@ catch (error) {
   credentials ||= {username: 'admin', password: randomBytes(18).toString('base64url')};
 }
 if (!/^[A-Za-z0-9._-]{1,64}$/.test(credentials.username || '')) throw new Error('Invalid dashboard username');
-const hash = await hashPassword(credentials.password);
+let previousHash;
+try{previousHash=(await readFile('/etc/amo.env','utf8')).match(/^DASHBOARD_PASSWORD_HASH=['"]?([^'"\r\n]+)['"]?$/m)?.[1];}
+catch(error){if(error.code!=='ENOENT')throw error;}
+const hash = await preservePasswordHash(credentials.password,previousHash);
 credentials.url = `https://${domain}/login`;
 await writeFile(file, JSON.stringify(credentials, null, 2), {mode: 0o600}); await chmod(file, 0o600);
 await writeFile('/root/amo-dashboard-credentials.txt', `URL=${credentials.url}\nUSER=${credentials.username}\nPASSWORD=${credentials.password}\n`, {mode: 0o600});
