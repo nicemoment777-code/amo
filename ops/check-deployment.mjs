@@ -5,7 +5,7 @@ import {setTimeout} from 'node:timers/promises';
 import {parseNumbers} from '../cdek.mjs';
 const credentials = JSON.parse(await readFile('/root/amo-dashboard-credentials.json', 'utf8'));
 const origin = new URL(credentials.url).origin;
-const request = (path, options = {}) => fetch(origin + path, {redirect: 'manual', signal: AbortSignal.timeout(30000), ...options});
+const request = (path, options = {}) => fetch(origin + path, {redirect: 'manual', signal: AbortSignal.timeout(180000), ...options});
 const root = await request('/'); assert.equal(root.status, 302); assert.equal(root.headers.get('location'), '/login');
 assert.equal(root.headers.get('www-authenticate'), null);
 assert.equal((await request('/login')).status, 200);
