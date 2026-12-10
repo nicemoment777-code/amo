@@ -235,8 +235,9 @@ function fillPrinter(){
   const select=$('primaryPrinter');select.replaceChildren();
   const empty=node('option',online()?'Выберите принтер':'Нет связи с модулем');empty.value='';select.append(empty);
   for(const name of snapshot?.printers||[]){const option=node('option',name);option.value=name;select.append(option);}
-  select.value=(snapshot?.printers||[]).includes(snapshot?.printer)?snapshot.printer:'';
-  $('printerStatus').textContent=select.value?'Для всех заявок':'';
+  const legacy=snapshot?.routes?.enabled||Object.values(snapshot?.routes?.deliveryPrinters||{}).some(value=>Array.isArray(value)?value.length:!!value);
+  select.value=!legacy&&(snapshot?.printers||[]).includes(snapshot?.printer)?snapshot.printer:'';
+  $('printerStatus').textContent=select.value?'Для всех заявок':legacy?'Выберите принтер для всех заявок':'';
 }
 function renderJournal(){
   if(!snapshot)return;const q=$('journalSearch').value.trim().toLowerCase();const entries=snapshot.journal.filter(v=>!q||[v.orderNumber,v.id,...(v.skus||[])].some(s=>String(s||'').toLowerCase().includes(q)));
