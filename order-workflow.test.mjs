@@ -10,10 +10,10 @@ import {workflowStatus,chronological} from './public/order-workflow.js';
 import {matchesOrderNumber} from './public/printer-model.js';
 import {webCatalog} from './web-catalog.mjs';
 
-test('CRM delivery stage takes priority; pickup becomes overdue at exactly 60 hours',()=>{
+test('CRM delivery stage takes priority; pickup shares the waiting tab immediately',()=>{
   const item={deliveryStage:'pickup',pickupAt:100,confirmed:true};
-  assert.equal(workflowStatus(item,216099),'pickup');assert.equal(workflowStatus(item,216100),'waiting');
-  assert.equal(workflowStatus({...item,pickupAt:null},999999),'pickup');
+  assert.equal(workflowStatus(item,101),'waiting');assert.equal(workflowStatus(item,216100),'waiting');
+  assert.equal(workflowStatus({...item,pickupAt:null},999999),'waiting');
   for(const stage of ['shipping','waiting','received','returned'])assert.equal(workflowStatus({...item,deliveryStage:stage}),stage);
   assert.equal(workflowStatus({confirmed:false,hasLabel:false,skus:['A']}),'new');
   assert.equal(workflowStatus({confirmed:false,hasLabel:true,skus:[]}),'errors');
@@ -26,6 +26,19 @@ test('search covers article, contact data, any digit fragment and normalizes ё'
   const item={id:123456,orderNumber:'003-456',trackingNumber:'001-889-772',skus:['2_Red_Blue_2027'],searchText:'Фёдоров Иван Петрович\n+7 (900) 123-45-67\norder@example.test\nГород Казань'};
   for(const query of ['Red_Blue','федоров','ПЕТРОВИЧ','900123','1889','example.test','казань'])assert.equal(matchesOrderNumber(item,query),true,query);
   assert.equal(matchesOrderNumber(item,'Red999'),false);
+});
+
+test('search catalog includes linked company business fields and stage names',async t=>{
+  const folder=await mkdtemp(join(tmpdir(),'company-search-'));t.after(()=>rm(folder,{recursive:true,force:true}));const file=pathToFileURL(join(folder,'crm.json'));
+  await writeFile(file,JSON.stringify({accessToken:'test-only',refreshToken:'test-only',expiresAt:9999999999999}));
+  const amo=await createAmoCrm(file,'https://example.test',{fetcher:async url=>{
+    const path=new URL(url).pathname;
+    if(path.includes('/pipelines/'))return Response.json({_embedded:{statuses:[{id:10,name:'Документы на печать'}]}});
+    if(path==='/api/v4/leads')return Response.json({_embedded:{leads:[{id:1,status_id:10,created_at:1,pipeline_id:8604134,_embedded:{companies:[{id:7}]}}]}});
+    if(path==='/api/v4/companies')return Response.json({_embedded:{companies:[{id:7,name:'Тестовая компания',custom_fields_values:[{field_name:'Город',values:[{value:'Казань'}]}]}]}});
+    throw Error('Unexpected request');
+  }});
+  const {items}=await amo.printCandidates(0,false,{details:true});assert.match(items[0].searchText,/Тестовая компания/);assert.match(items[0].searchText,/Казань/);assert.match(items[0].searchText,/Документы на печать/);
 });
 test('detailed CRM catalog joins contacts and real status events; private URLs are excluded',async t=>{
   const folder=await mkdtemp(join(tmpdir(),'workflow-'));t.after(()=>rm(folder,{recursive:true,force:true}));

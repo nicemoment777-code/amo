@@ -70,7 +70,7 @@ export async function createAmoCrm(file, origin, {fetcher = fetch, now = Date.no
   let shippedStatuses = new Set(), feedbackStatuses = new Set(), statusesAt = -Infinity, statusNames=new Map();
   const pickupCache=new Map();
   async function loadStatuses() {
-    if (now()-statusesAt<60000) return;
+    if (now()-statusesAt<180000) return;
     const pipeline=await get("/api/v4/leads/pipelines/8604134");
     statusNames=new Map((pipeline._embedded?.statuses||[]).map(v=>[v.id,v.name]));
     shippedStatuses=new Set((pipeline._embedded?.statuses||[]).filter(v=>['заказ отправлен','принято в сдэк','принят в сдэк','в пункте выдачи'].includes(v.name?.trim().toLowerCase().replace(/\s+/g,' '))).map(v=>v.id));
@@ -92,7 +92,7 @@ export async function createAmoCrm(file, origin, {fetcher = fetch, now = Date.no
     return {id: lead.id, shipped: shippedStatuses.has(lead.status_id)||!!stage, statusId:lead.status_id, stageName, deliveryStage:stage, orderNumber: orderNumber == null ? null : String(orderNumber).trim(), trackingNumber: trackingNumber == null ? null : String(trackingNumber).trim(), deliveryService, createdAt: lead.created_at, pipelineId: lead.pipeline_id, packageWeight: packageWeight(lead), composition, articleSource, hasLabel: Boolean(labelHost), labelHost};
   }
   function searchable(entity) {
-    const values=[entity.name,entity.first_name,entity.last_name,entity.id,entity.price];
+    const values=[entity.name,entity.first_name,entity.last_name,entity.id,entity.price,entity.created_at,entity.updated_at,entity.responsible_user_id,entity.status_id,entity.pipeline_id];
     for(const field of entity.custom_fields_values||[]){
       if(/token|secret|password|парол|ключ|этикет|pdf/i.test((field.field_code||'')+' '+(field.field_name||'')))continue;
       values.push(field.field_name,...(field.values||[]).map(v=>v.value));
@@ -102,13 +102,18 @@ export async function createAmoCrm(file, origin, {fetcher = fetch, now = Date.no
   }
   async function enrich(items,leads) {
     const contacts=new Map(),ids=[...new Set(leads.flatMap(v=>(v._embedded?.contacts||[]).map(c=>c.id)))];
+    const companies=new Map(),companyIds=[...new Set(leads.flatMap(v=>(v._embedded?.companies||[]).map(c=>c.id)))];
     for(let start=0;start<ids.length;start+=50){
       const query=new URLSearchParams({limit:'250'});ids.slice(start,start+50).forEach((id,i)=>query.set(`filter[id][${i}]`,String(id)));
       const data=await get('/api/v4/contacts?'+query);for(const contact of data._embedded?.contacts||[])contacts.set(contact.id,searchable(contact));
     }
+    for(let start=0;start<companyIds.length;start+=50){
+      const query=new URLSearchParams({limit:'250'});companyIds.slice(start,start+50).forEach((id,i)=>query.set(`filter[id][${i}]`,String(id)));
+      const data=await get('/api/v4/companies?'+query);for(const company of data._embedded?.companies||[])companies.set(company.id,searchable(company));
+    }
     for(let i=0;i<items.length;i++){
       const item=items[i],lead=leads[i];
-      item.searchText=[searchable(lead),...(lead._embedded?.contacts||[]).map(c=>contacts.get(c.id)||'')].join('\n');
+      item.searchText=[searchable(lead),item.stageName,...(lead._embedded?.contacts||[]).map(c=>contacts.get(c.id)||''),...(lead._embedded?.companies||[]).map(c=>companies.get(c.id)||'')].join('\n');
       if(item.deliveryStage!=='pickup')continue;
       const key=String(item.id),cached=pickupCache.get(key);
       if(cached?.status===item.statusId&&now()-cached.at<300000){item.pickupAt=cached.pickupAt;continue;}

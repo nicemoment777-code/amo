@@ -60,6 +60,12 @@ export async function createPrintDevices(file, {now = Date.now} = {}) {
       for(const id of ids)browserPrinted[validId(id)]={at:Math.floor(now()/1000),status:'browser-confirmed'};
       await save({...data,browserPrinted});
     }),
+    browserPreparation: (errors,ready) => serial(async()=>{
+      const browserErrors={...data.browserErrors};
+      for(const id of ready)delete browserErrors[validId(id)];
+      for(const item of errors)browserErrors[validId(item.id)]={at:Math.floor(now()/1000),message:String(item.message).slice(0,300)};
+      await save({...data,browserErrors});
+    }),
     markOwnerPrinted: id => serial(async()=>{
       id=validId(id);
       await save({...data,ownerPrinted:{...data.ownerPrinted,[id]:{at:Math.floor(now()/1000),status:'owner-marked'}}});
@@ -79,7 +85,7 @@ export async function createPrintDevices(file, {now = Date.now} = {}) {
     history: () => ({
       printed: {...data.browserPrinted,...data.shipped,...Object.fromEntries(Object.entries(data.jobs).filter(([,v])=>v.status==='printed').map(([id,v])=>[id,{at:Math.floor(v.at/1000),status:'submitted'}])),...data.ownerPrinted},
       uncertain: Object.fromEntries(Object.entries(data.jobs).filter(([,v])=>v.status==='claimed').map(([id,v])=>[id,{at:Math.floor(v.at/1000),status:'reserved-on-server'}])),
-      events: Object.values(data.events)
+      events: Object.values(data.events),errors:data.browserErrors||{}
     }),
     record: (entries, owner) => serial(async () => {
       if (!Array.isArray(entries) || entries.length>100) throw new Error('Некорректный журнал печати');

@@ -1,7 +1,7 @@
-export const workflowTabs=[['new','Новые заявки'],['printed','Напечатано'],['errors','Ошибки / ненапечатанные'],['shipping','Передано в доставку'],['pickup','Доставлено в ПВЗ'],['waiting','Ожидает выдачи'],['received','Вручено'],['returned','Возврат']];
+export const workflowTabs=[['new','Новые заявки'],['printed','Напечатано'],['errors','Ошибки'],['shipping','Доставка'],['waiting','Ожидает выдачи'],['received','Вручено'],['returned','Возврат']];
 export function workflowStatus(item,now=Date.now()/1000) {
   if(item.deliveryStage){
-    if(item.deliveryStage==='pickup'&&item.pickupAt>0&&now-item.pickupAt>=216000)return 'waiting';
+    if(item.deliveryStage==='pickup')return 'waiting';
     return item.deliveryStage;
   }
   if(item.confirmed)return 'printed';

@@ -20,7 +20,7 @@ assert.equal((await request('/integrations/amocrm', {headers})).status, 200);
 const crmStatus = await request('/api/amocrm/status', {headers});
 assert.equal(crmStatus.status, 200);
 assert.equal((await crmStatus.json()).redirectUri, origin + '/integrations/amocrm/callback');
-const menu=await request('/',{headers});assert.equal(menu.status,200);assert.match(await menu.text(),/Все заявки/);
+const menu=await request('/',{headers});assert.equal(menu.status,200);assert.match(await menu.text(),/Поиск заявок/);
 for(const asset of ['/printer.js','/printer.css','/printer-model.js'])assert.equal((await request(asset,{headers})).status,200);
 assert.equal((await request('/api/browser/devices')).status,401);
 const webOrders=await request('/api/browser/catalog?from=1790802000',{headers});assert.equal(webOrders.status,200);

@@ -20,7 +20,7 @@ async function readJson(req, limit) {
   catch { throw new Error('Некорректный JSON'); }
 }
 
-export function createApp({sync, auth, webhookSecret, amocrm, printAgentHash = '', labelHosts = [], printDevices, browserControl, installerFile=new URL('./data/private/SnowbrickSetup.exe',import.meta.url)}) {
+export function createApp({sync, auth, webhookSecret, amocrm, printAgentHash = '', labelHosts = [], printDevices, browserControl, browserPrinting, installerFile=new URL('./data/private/SnowbrickSetup.exe',import.meta.url)}) {
   const catalogs=new Map(),browserBatches=new Map();let preparingBrowser=false;
   const presence=createBrowserPresence({sessionActive:key=>auth.sessionActive?auth.sessionActive(key):true});
   const sessionId=req=>auth.sessionId?auth.sessionId(req):createHash('sha256').update(req.headers.cookie||'').digest('hex');
@@ -99,7 +99,7 @@ export function createApp({sync, auth, webhookSecret, amocrm, printAgentHash = '
         if (path === '/api/print-agent/leads') {
           const from = Number(params.get('from'));
           if (!Number.isSafeInteger(from) || from < 0) return json(400, {error: 'Некорректная дата'});
-          const data=await amocrm.printCandidates(from, params.get('sample') === '1',{details:params.get('details')==='1'});
+          const data=browserPrinting&&params.get('sample')!=='1'?await browserPrinting.catalog(from):await amocrm.printCandidates(from, params.get('sample') === '1',{details:params.get('details')==='1'});
           await printDevices?.markShipped?.(data.items);
           return json(200,data);
         }
@@ -141,6 +141,7 @@ export function createApp({sync, auth, webhookSecret, amocrm, printAgentHash = '
         return redirect('/login');
       }
       if(browserControl&&path.startsWith('/api/browser/presence/')&&req.method==='POST'){
+        if(browserPrinting)return json(409,{error:'Печать перенесена в браузер. Обновите страницу сайта; модуль Windows не требуется.'});
         const body=await readJson(req,2048),key=sessionId(req);
         if(path.endsWith('/acquire')||path.endsWith('/resume')){
           if(!/^[a-f0-9]{32}$/.test(body.localClient||''))return json(409,{error:'Подключите модуль на этом компьютере'});
@@ -182,6 +183,14 @@ export function createApp({sync, auth, webhookSecret, amocrm, printAgentHash = '
       if (req.method === 'GET' && path === '/api/auth/session') return json(200, {enabled: auth.enabled, username: session?.username});
       if (browserControl && path.startsWith('/api/browser/')) {
         if (!auth.enabled || !session) return json(403,{error:'Войдите на сайт'});
+        if(browserPrinting&&path==='/api/browser/print-jobs'&&req.method==='POST')return json(202,await browserPrinting.start((await readJson(req,10000)).ids,session.username));
+        const jobPath=path.match(/^\/api\/browser\/print-jobs\/([a-f0-9]{48})(?:\/(pdf|confirm))?$/);
+        if(browserPrinting&&jobPath){
+          if(req.method==='GET'&&!jobPath[2])return json(200,await browserPrinting.job(jobPath[1],session.username));
+          if(req.method==='GET'&&jobPath[2]==='pdf'){const pdf=await browserPrinting.pdf(jobPath[1],session.username);const download=new URL(req.url,'http://localhost').searchParams.get('download')==='1';res.writeHead(200,{'Content-Type':'application/pdf','Content-Disposition':(download?'attachment':'inline')+'; filename="labels.pdf"'});return res.end(pdf);}
+          if(req.method==='POST'&&jobPath[2]==='confirm')return json(200,await browserPrinting.confirm(jobPath[1],session.username));
+          return json(405,{error:'Действие недоступно'});
+        }
         const browserLabel=path.match(/^\/api\/browser\/label\/(\d+)$/)?.[1];
         if(req.method==='GET'&&browserLabel)return sendLabel(browserLabel);
         if(req.method==='POST'&&path==='/api/browser/prepare-pdf'){
@@ -207,8 +216,9 @@ export function createApp({sync, auth, webhookSecret, amocrm, printAgentHash = '
         if (req.method==='GET' && path==='/api/browser/catalog') {
           const from=Number(new URL(req.url,'http://localhost').searchParams.get('from'));
           if(!Number.isSafeInteger(from)||from<0||from>253402289999)return json(400,{error:'Некорректная дата'});
+          if(browserPrinting){const data=await browserPrinting.catalog(from);await printDevices.markShipped?.(data.items);const history=printDevices.history();return json(200,{items:webCatalog(data.items,history),journal:history.events,stale:!!data.stale,at:Date.now()});}
           let cached=catalogs.get(from);
-          if(!cached || Date.now()-cached.at>=60000) {
+          if(!cached || Date.now()-cached.at>=180000) {
             if(catalogs.size>=8)catalogs.delete(catalogs.keys().next().value);
             cached={at:Date.now(),promise:amocrm.printCandidates(from,false,{details:true})};catalogs.set(from,cached);
             cached.promise.catch(()=>catalogs.delete(from));

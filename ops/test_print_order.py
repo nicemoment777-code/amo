@@ -35,6 +35,8 @@ class PrintOrderTests(unittest.TestCase):
             for suffix in (f', шт - {amount}',f', шт - {amount}x6800 = 68000',f' - {amount};'):
                 self.assertEqual(product_count('(1_red_2027)'+suffix),amount)
                 self.assertEqual(product_count('(2_Red-Blue_2027)'+suffix),2*amount)
+                self.assertEqual(printable_article_text('(1_red_2027)'+suffix),'; '.join(['1_red']*amount))
+                self.assertEqual(printable_article_text('(2_Red-Blue_2027)'+suffix),'; '.join(['2_Red-Blue']*amount))
         self.assertEqual(product_count('(A), шт - 2; Другой товар (B), шт - 3'),5)
         self.assertEqual(product_count('(A); цена 2027 рублей'),1)
         with self.assertRaises(ValueError):product_count('(A), шт - 0')

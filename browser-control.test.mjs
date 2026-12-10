@@ -73,7 +73,7 @@ test('browser operations require a session and exact Origin; device publication 
     assert.equal((await fetch(url+'/api/browser/devices',{headers:{cookie:'owner=valid'}})).status,200);
     assert.equal((await fetch(url+'/api/browser/command',{method:'POST',headers:{cookie:'owner=valid',Origin:'https://evil.test','Content-Type':'application/json'},body:'{}'})).status,403);
     assert.equal((await fetch(url+'/api/print-agent/browser/snapshot',{method:'POST',headers:{'Content-Type':'application/json'},body:'{}'})).status,401);
-    const home=await fetch(url+'/',{headers:{cookie:'owner=valid'}});assert.match(await home.text(),/Карточки по артикулу/);
+    const home=await fetch(url+'/',{headers:{cookie:'owner=valid'}});assert.match(await home.text(),/Поиск заявок/);
   }finally{await new Promise(r=>server.close(r));await rm(folder,{recursive:true,force:true});}
 });
 test('browser filters use Moscow dates and multi-article orders count once per article and once in print order',()=>{

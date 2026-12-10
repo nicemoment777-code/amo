@@ -8,12 +8,11 @@ def articles(composition):
         raise ValueError('В составе заказа нет артикулов в круглых скобках')
     return values
 
-def product_count(composition):
-    """Количество строк товара умножается на число элементов в артикуле."""
+def article_quantities(composition):
     matches=list(re.finditer(r'\(([^()]*)\)',composition))
     if not matches or any(not m[1].strip() for m in matches):
         raise ValueError('В составе заказа нет артикулов')
-    count=0
+    values=[]
     for index,match in enumerate(matches):
         sku=match[1].strip()
         tail=composition[match.end():matches[index+1].start() if index+1<len(matches) else len(composition)]
@@ -21,8 +20,12 @@ def product_count(composition):
         quantity=re.match(r'\s*,?\s*(?:шт\.?\s*)?[-:—–]\s*(\d+)(?=\s*(?:[xх×*]|шт|[,;\n]|$))',tail,re.I)
         amount=int(quantity[1]) if quantity else 1
         if not 1<=amount<=10000: raise ValueError('Некорректное количество товара')
-        count+=amount*(2 if re.match(r'^2[_-]',sku) else 1)
-    return count
+        values.append((sku,amount))
+    return values
+
+def product_count(composition):
+    """Количество строк товара умножается на число элементов в артикуле."""
+    return sum(amount*(2 if re.match(r'^2[_-]',sku) else 1) for sku,amount in article_quantities(composition))
 
 
 def article_text(composition):
@@ -30,7 +33,7 @@ def article_text(composition):
 
 def printable_article_text(composition):
     """Скрываем год только в печатной надписи; исходные SKU не меняем."""
-    values=[re.sub(r'[_\-\s]*2027$', '',sku).strip() for sku in articles(composition)]
+    values=[re.sub(r'[_\-\s]*2027$', '',sku).strip() for sku,amount in article_quantities(composition) for _ in range(amount)]
     if any(not value for value in values):
         raise ValueError('После скрытия года в артикуле не осталось текста')
     return '; '.join(values)
