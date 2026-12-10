@@ -1,6 +1,6 @@
 import {day,title,matchesOrderNumber,orderColors} from '/printer-model.js';
 import {workflowTabs,workflowStatus,chronological} from '/order-workflow.js';
-import {automaticCandidates,automaticJobAllowed} from '/auto-print-model.js';
+import {automaticCandidates,automaticJobAllowed,resumableAutoJobs} from '/auto-print-model.js';
 const $=id=>document.getElementById(id),POLL=180000;
 const silentMode=new URLSearchParams(location.search).get('silent')==='1',pageClient=crypto.randomUUID().replaceAll('-','');let autoLease=null;
 const printerIcon='<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><path d="M6 9V3h12v6M6 17H3V9h18v8h-3M6 14h12v7H6z"/><path d="M17 11h2"/></svg>';
@@ -115,8 +115,11 @@ $('printInterval').onchange=()=>{preferences.interval=Number($('printInterval').
 $('settings').onclick=()=>$('settingsDialog').showModal();for(const button of document.querySelectorAll('[data-close]'))button.onclick=()=>$(button.dataset.close).close();
 $('logout').onclick=guarded(async()=>{await request('/api/auth/logout',{});location.assign('/login');});
 $('printIntervalField').hidden=silentMode;if(silentMode)$('printModeText').textContent='Печать без диалога через специальный ярлык Edge · сразу после готовности PDF';
-controls();renderJobs();await refresh().catch(error=>notice(error.message,true));if(silentMode&&preferences.enabled)await acquireAuto().catch(error=>notice(error.message,true));
-for(const job of jobs.filter(job=>job.status==='preparing'))followJob(job).catch(()=>{job.status='failed';job.message='Подготовка прервалась. Проверьте PDF и повторите вручную.';remember();renderJobs();});
-for(const job of jobs){if(job.pendingAck)finishDispatch(job).catch(error=>notice(error.message,true));else if(job.status==='dispatching'){job.status='unknown';remember();renderJobs();}}
 addEventListener('pagehide',()=>{if(autoLease?.lease)navigator.sendBeacon('/api/browser/auto/release',new Blob([JSON.stringify({client:pageClient,lease:autoLease.lease})],{type:'application/json'}));});
-setInterval(()=>refresh().catch(error=>notice(error.message,true)),POLL);setInterval(automatic,silentMode?1000:10000);setInterval(renewAuto,10000);setInterval(retryDispatchAcks,10000);
+setInterval(renewAuto,10000);setInterval(retryDispatchAcks,10000);
+controls();renderJobs();await refresh().catch(error=>notice(error.message,true));if(silentMode&&preferences.enabled)await acquireAuto().catch(error=>notice(error.message,true));
+if(silentMode&&preferences.enabled&&autoLease?.active){
+ const restore=resumableAutoJobs(jobs,preferences);if(restore.length){busy=true;render();try{for(const job of restore)try{if(job.status==='preparing')await followJob(job);if(job.status==='ready')await dispatchJob(job);}catch(error){notice(error.message,true);}}finally{busy=false;render();}}
+}else for(const job of jobs.filter(job=>job.status==='preparing'))followJob(job).catch(()=>{job.status='failed';job.message='Подготовка прервалась. Проверьте PDF и повторите вручную.';remember();renderJobs();});
+for(const job of jobs){if(job.pendingAck)finishDispatch(job).catch(error=>notice(error.message,true));else if(job.status==='dispatching'){job.status='unknown';remember();renderJobs();}}
+setInterval(()=>refresh().catch(error=>notice(error.message,true)),POLL);setInterval(automatic,silentMode?1000:10000);
