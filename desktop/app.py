@@ -51,7 +51,7 @@ os.environ.setdefault('SNOWBRICK_POPPLER', str(BASE/'poppler'/'pdftoppm.exe' if 
 sys.path.insert(0, str(BASE/'ops'))
 from orders_model import MOSCOW, read_json, order_groups, parse_period, merge_catalog, receipt_statuses, sku_set, order_title, sku_color, print_tab_groups, group_by_day, pending_by_article
 from orders_view import OrdersBoard, DatePicker, BG, INK, MUTED
-from printer_routing import load_routes, normalize_routes, choose_printer, PrinterRoutingError
+from printer_routing import normalize_routes, PrinterRoutingError
 from printer_panel import PrinterPanel
 from server_history import merge_history
 from rounded_controls import RoundedNotebook, RoundedArticleCards, RoundedButton
@@ -117,9 +117,7 @@ class App:
         self.auto_print=tk.BooleanVar(value=auto_print_enabled(self.worker.DATA))
         self.printer=tk.StringVar(value=self.config.get('printer','4BARCODE 3B-T361U')); self.printer_names=[]
         routing_error=None
-        try: self.routes=load_routes(self.worker.DATA)
-        except PrinterRoutingError as e:
-            self.routes={'enabled':True,'routes':[]}; routing_error=str(e)
+        self.routes={'enabled':False,'routes':[]}
         self.card_filter=None; self.carrier=tk.StringVar(value='Все доставки'); self.search_query=''
         self.selection_mode=False; self.selected_ids=set(); self.visible_cards=[]; self.article_pending={}
         self.article_catalog=set(read_json(self.worker.DATA/'article-catalog.json',[]))
@@ -150,6 +148,12 @@ class App:
         self.connection=tk.StringVar(value='Соединение с amoCRM: ещё не проверено')
         self.connection_label=ttk.Label(title,textvariable=self.connection,foreground=MUTED,font=('Segoe UI',9),wraplength=350)
         self.connection_label.pack(side='left',padx=24)
+        printerbar=ttk.Frame(frame);printerbar.pack(fill='x',pady=(8,4))
+        ttk.Button(printerbar,text='Подключение компьютера',command=self.pair).pack(side='left')
+        ttk.Label(printerbar,text='Принтер для всех этикеток').pack(side='left',padx=(20,8))
+        self.main_printer=ttk.Combobox(printerbar,textvariable=self.printer,state='readonly',values=self.printer_names,width=38)
+        self.main_printer.pack(side='left')
+        self.main_printer.bind('<<ComboboxSelected>>',lambda _:self.change_primary_printer())
         self.archive_status=tk.StringVar(value='PDF: постоянный архив на рабочем столе → Этикетки доставка')
         self.browse_actions=ttk.Frame(frame); self.browse_actions.pack(fill='x',pady=(0,10))
         self.select_button=ttk.Button(self.browse_actions,text='Выбрать несколько',command=self.toggle_selection)
@@ -514,7 +518,7 @@ class App:
         self.settings_tabs=RoundedNotebook(container); self.settings_tabs.pack(fill='both',expand=True)
         routes_page=ttk.Frame(self.settings_tabs,padding=16)
         frame=ttk.Frame(self.settings_tabs,padding=16)
-        self.settings_tabs.add(routes_page,text='Принтеры и артикулы')
+        self.settings_tabs.add(routes_page,text='Принтер')
         self.settings_tabs.add(frame,text='Общие настройки')
         archive_page=ttk.Frame(self.settings_tabs,padding=16)
         self.settings_tabs.add(archive_page,text='Архив PDF')
@@ -541,18 +545,15 @@ class App:
         self.journal_tree.tag_configure('success',foreground='#128348'); self.journal_tree.tag_configure('uncertain',foreground='#c5203e')
         self.settings_tabs.bind('<<NotebookTabChanged>>',lambda _:self.refresh_journal())
         self.refresh_journal()
-        self.printer_panel=PrinterPanel(routes_page,self.routes,self.known_skus,self.store_routes,self.note)
-        self.printer_panel.pack(fill='x')
-        self.printer_panel.set_printers(self.printer_names)
-        ttk.Label(routes_page,text='Назначения применяются к автоматической и ручной печати.\nОдин артикул можно выбрать у нескольких принтеров.',foreground=MUTED).pack(anchor='w',pady=16)
+        ttk.Label(routes_page,text='Выберите принтер на главной странице рядом с подключением компьютера.\nВыбор сохраняется автоматически для всех артикулов, Яндекса и СДЭК.',foreground=MUTED).pack(anchor='w',pady=16)
         ttk.Button(routes_page,text='Обновить принтеры Windows',command=lambda:self.background(self.refresh_printers)).pack(anchor='w')
-        ttk.Label(frame,text='snegostroy.amocrm.ru · проверка каждые 5 минут',foreground=MUTED).pack(anchor='w',pady=(4,16))
+        ttk.Label(frame,text='snegostroy.amocrm.ru · проверка заявок каждую минуту',foreground=MUTED).pack(anchor='w',pady=(4,16))
         row=ttk.Frame(frame); row.pack(fill='x')
         ttk.Button(row,text='Подключить компьютер',command=self.pair).pack(side='left')
         ttk.Button(row,text='Доступ на сайте',command=lambda:webbrowser.open(ORIGIN+'/integrations/amocrm')).pack(side='left',padx=8)
         ttk.Label(frame,text='Принтер Windows').pack(anchor='w',pady=(20,4))
         self.printers=ttk.Combobox(frame,textvariable=self.printer,state='readonly',values=self.printer_names); self.printers.pack(fill='x')
-        self.printers.bind('<<ComboboxSelected>>',lambda _:self.save())
+        self.printers.bind('<<ComboboxSelected>>',lambda _:self.change_primary_printer())
         ttk.Label(frame,text='Модуль запускается вручную. Автозапуск Windows отключён.\nЗначок принтера со снежинкой находится возле часов; правая кнопка → Завершить.').pack(anchor='w',pady=12)
         row=ttk.Frame(frame); row.pack(fill='x')
         ttk.Button(row,text='Включить автопечать',command=self.start).pack(side='left')
@@ -592,6 +593,30 @@ class App:
                 skus=entry.get('skus') or sku_set(item)
                 success=entry.get('status')=='submitted'
                 self.journal_tree.insert(parent,'end',values=(datetime.fromtimestamp(entry['at'],MOSCOW).strftime('%H:%M:%S') if entry.get('at') else '—',order,'; '.join(skus),entry.get('printer') or 'Не записан','Ручная' if entry.get('mode')=='manual' else 'Авто','Передано драйверу' if success else 'Нет подтверждения'),tags=('success' if success else 'uncertain',))
+    def select_primary_printer(self,printer):
+        if self.busy: raise ValueError('Дождитесь завершения текущей печати')
+        if printer not in self.printer_names: raise ValueError('Выберите установленный принтер Windows')
+        previous=self.config.get('printer',self.worker.PRINTER)
+        try:
+            with self.worker.agent_lock():
+                # Keep older versions compatible, without enabling auto print or changing its cutoff.
+                config={'enabled':False,'routes':[]}
+                self.worker.atomic_json(self.worker.DATA/'printer-routes.json',config)
+                self.printer.set(printer);self.save()
+            self.routes=config;self.worker.PRINTER=printer
+        except Exception:
+            self.printer.set(previous);self.config['printer']=previous
+            raise
+        self.render()
+    def change_primary_printer(self):
+        if not self.operation_lock.acquire(False):
+            self.printer.set(self.config.get('printer',''));self.note('Дождитесь завершения текущей печати.');return
+        try:
+            self.select_primary_printer(self.printer.get())
+            self.note('Принтер сохранён. Все этикетки будут печататься на нём.')
+        except Exception:
+            self.printer.set(self.config.get('printer',''));self.note('Не удалось сохранить принтер. Проверьте связь и дождитесь завершения печати.')
+        finally:self.operation_lock.release()
     def save(self):
         self.config.update(printer=self.printer.get(),startup=self.startup.get(),enabled=self.running)
         temp=CONFIG.with_suffix('.tmp'); temp.write_text(json.dumps(self.config,ensure_ascii=False),encoding='utf-8'); os.replace(temp,CONFIG)
@@ -601,6 +626,7 @@ class App:
             names=installed_printers()
             def loaded():
                 self.printer_names=names
+                self.main_printer.configure(values=names)
                 if self.printer_panel: self.printer_panel.set_printers(names)
                 if self.settings_window and self.settings_window.winfo_exists(): self.printers.configure(values=names)
                 if self.auto_print.get(): self.start(resume=True)
@@ -652,7 +678,7 @@ class App:
         if self.thread and self.thread.is_alive():
             self.auto_print.set(auto_print_enabled(self.worker.DATA)); return self.note('Дождитесь завершения предыдущей проверки.')
         if self.printer.get() not in self.printer_names:
-            self.stop(); return self.note('Выберите установленный принтер в настройках.')
+            self.stop(); return self.note('Выберите установленный принтер на главной странице.')
         try:
             if not resume: set_auto_print(self.worker.DATA,True,enabled_from=enabled_from)
         except OSError:
@@ -707,7 +733,7 @@ class App:
         self.worker.PRINTER=self.printer.get()
         try: actual_printer=self.worker.select_printer(item)
         except PrinterRoutingError as e: return self.note(str(e))
-        if actual_printer not in self.printer_names: return self.note('Для артикула назначен принтер, который не установлен в Windows.')
+        if actual_printer not in self.printer_names: return self.note('Выбранный принтер не установлен в Windows. Выберите принтер на главной странице.')
         if not self.operation_lock.acquire(False): return
         self.busy=True; self.board.set_enabled(False); self.note(f"Готовим этикетку заказа {order_title(item)}…")
         def work():
@@ -725,12 +751,12 @@ class App:
         try:
             state=merge_history(self.worker.DATA,read_json(self.worker.DATA/'state.json',{}))
             last_run=read_json(self.worker.DATA/'last-run.json',{})
-            routing=load_routes(self.worker.DATA)
+            routing={'enabled':False,'routes':[]}
             reasons=error_reasons(item,state,routing,self.printer.get(),last_run,
                                   receipt_statuses(self.worker.DATA),self.printer_names or None,
                                   self.connection.get().startswith('Нет соединения'))
         except (OSError,ValueError,TypeError,AttributeError,KeyError):
-            reasons=['Не удалось прочитать локальные сведения о печати или назначения принтеров. Откройте настройки и проверьте сохранённые назначения.']
+            reasons=['Не удалось прочитать локальные сведения о печати. Проверьте выбранный принтер на главной странице.']
         text='По данным последнего обновления карточки:\n\n'+'\n\n'.join('• '+reason for reason in reasons)
         messagebox.showinfo('Причина / состояние — '+order_title(item),text,parent=self.root)
     def manual_print(self,item_id,expected_printer=None):
@@ -887,10 +913,7 @@ def self_test():
     assert app.carrier.get()=='Все доставки' and app.delivery_menu.index('current')==0
     root.update(); app.carrier.set('Все доставки'); root.update()
     app.settings(); app.settings_window.withdraw(); root.update_idletasks()
-    assert app.printer_panel.winfo_toplevel()==app.settings_window
-    assert len(app.printer_panel.rows)==4
-    app.printer_panel.set_printers(['Self-test printer'])
-    assert all('Self-test printer' in row['combo']['values'] for row in app.printer_panel.rows)
+    assert app.printer_panel is None and app.main_printer.winfo_exists()
     timestamp=int(datetime.now(MOSCOW).timestamp())
     samples=[{'id':90000000+n,'createdAt':timestamp,'composition':f'(CHECK_{n//3})','hasLabel':True,'deliveryService':'cdek' if n%2==0 else 'yandex'} for n in range(8)]
     grid_probe=[{**samples[0],'id':91000000+n} for n in range(13)]
@@ -946,7 +969,10 @@ def self_test():
     app.render()
     assert len(app.boards[3].groups)==1 and len(app.boards[4].groups)==0 and len(app.boards[5].groups)==2 and len(app.boards[6].groups)==1 and len(app.boards[7].groups)==1
     app.catalog=samples;app.render()
-    app.printer_names=['Self-test printer']; app.printer.set('Self-test printer')
+    app.printer_names=['Self-test printer']; app.select_primary_printer('Self-test printer')
+    assert json.loads(CONFIG.read_text(encoding='utf-8'))['printer']=='Self-test printer'
+    assert json.loads((app.worker.DATA/'printer-routes.json').read_text())=={'enabled':False,'routes':[]}
+    assert app.worker.select_printer({'composition':'(NEW_SKU)','deliveryService':'yandex'})=='Self-test printer'
     with patch.object(threading,'Thread'):
         app.auto_print.set(True); app.toggle_auto_print()
         assert auto_print_enabled(app.worker.DATA) and app.auto_print.get()
@@ -975,7 +1001,7 @@ def self_test():
     assert '1' in app.journal_summary.get() and len(app.journal_tree.get_children())==1
     root.destroy()
     out=Path(sys.argv[sys.argv.index('--self-test')+1])
-    out.write_text(json.dumps({'ok':True,'dpapi':True,'pdf':True,'barcode':True,'printerHelper':True,'windowControls':True,'printerRows':4,'printersInSettings':True,'articleWrap':True,'workflowTabs':True,'continuousGrid':True,'printTabs':True,'allOrders':True,'dayGroups':True,'connectionIndicator':True,'errorDetails':True,'autoPrintSwitch':True,'pickupClock':True,'articleBatch':True,'movesToPrinted':True,'contactSearch':True,'printerPersistence':True,'labelWaiting':True}),encoding='utf-8')
+    out.write_text(json.dumps({'ok':True,'dpapi':True,'pdf':True,'barcode':True,'printerHelper':True,'windowControls':True,'singlePrinter':True,'printersInSettings':True,'articleWrap':True,'workflowTabs':True,'continuousGrid':True,'printTabs':True,'allOrders':True,'dayGroups':True,'connectionIndicator':True,'errorDetails':True,'autoPrintSwitch':True,'pickupClock':True,'articleBatch':True,'movesToPrinted':True,'contactSearch':True,'printerPersistence':True,'labelWaiting':True}),encoding='utf-8')
 
 if __name__=='__main__':
     if '--self-test' in sys.argv: self_test()

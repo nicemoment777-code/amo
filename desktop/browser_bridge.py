@@ -11,7 +11,6 @@ from pathlib import Path
 from server_history import merge_history
 from orders_model import read_json, sku_set, sku_color, print_status, receipt_statuses
 from order_diagnostics import error_reasons
-from printer_routing import load_routes, normalize_routes, PrinterRoutingError
 from auto_print import auto_print_enabled, print_interval, PRINT_INTERVALS
 from print_journal import read_entries
 from print_order import group_key
@@ -51,8 +50,7 @@ class BrowserBridge:
             'connection':app.connection.get(),'archive':app.archive_status.get(),'busy':app.busy or (worker.DATA/'browser-result-outbox.json').exists(),
             'articles':list(app.known_skus())})
         state=merge_history(worker.DATA,read_json(worker.DATA/'state.json',{})); receipts=receipt_statuses(worker.DATA)
-        try: routes=load_routes(worker.DATA)
-        except PrinterRoutingError: routes={'enabled':True,'routes':[],'error':'Назначения повреждены. Сохраните принтеры и артикулы заново.'}
+        routes={'enabled':False,'routes':[]}
         last=read_json(worker.DATA/'last-run.json',{})
         items=[]
         for item in local.pop('items'):
@@ -161,17 +159,12 @@ class BrowserBridge:
                 try: return self.print_plan(args)
                 finally: self.app.busy=False
             if action=='settings':
-                config=normalize_routes(args.get('routes'))
                 names=self.ui(lambda:list(self.app.printer_names))
-                delivery_names=[printer for value in config.get('deliveryPrinters',{}).values() for printer in ([value] if isinstance(value,str) else value)]
-                if any(printer and printer not in names for printer in delivery_names): raise ValueError('Принтер доставки не установлен')
-                if any(s['printer'] and s['printer'] not in names for s in config.get('slots',config['routes'])): raise ValueError('Выбранный принтер не установлен')
                 printer=args.get('printer')
                 if printer not in names: raise ValueError('Выберите принтер Windows')
-                if not self.ui(lambda:self.app.store_routes(config)): raise ValueError('Назначения не сохранены')
-                self.worker.PRINTER=printer
-                self.ui(lambda:(self.app.printer.set(printer),self.app.save()))
-                return {'message':'Назначения принтеров сохранены'}
+                self.ui(lambda:self.app.select_primary_printer(printer))
+                self.plans.clear()
+                return {'message':'Принтер сохранён. Все этикетки будут печататься на нём.'}
             raise ValueError('Неизвестное действие')
         finally: self.app.operation_lock.release()
 

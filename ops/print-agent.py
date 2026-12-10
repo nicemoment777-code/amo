@@ -14,7 +14,7 @@ from urllib.request import Request, build_opener, HTTPRedirectHandler, ProxyHand
 from urllib.error import HTTPError
 from contextlib import contextmanager
 from print_order import group_key, grouped_print_order
-from printer_routing import load_routes, choose_printer
+from printer_routing import primary_printer
 from auto_print import auto_print_enabled, auto_print_scope
 from pdf_archive import archive_directory, load_pdf
 from print_journal import append_entry
@@ -113,7 +113,7 @@ def sync_history():
 
 
 def select_printer(item):
-    return choose_printer(item,load_routes(DATA),PRINTER)
+    return primary_printer(item,PRINTER)
 
 def print_label(image, details, printer=None):
     browser_permission(details.get('browserLease'))
@@ -163,7 +163,6 @@ def run_once():
     state['autoPrintGeneration']=scope[1]
     atomic_json(state_path, state)
     count = 0; waiting = 0; missing_labels = 0; missing_articles = 0; errors = []; prepared = {}; ready_items = []
-    routing=load_routes(DATA)
     for key in list(state['pending']):
         if not active(): break
         if state['pending'][key].get('createdAt',0)<cutoff: continue
@@ -175,7 +174,7 @@ def run_once():
                 missing_articles += int(not item['composition'])
                 waiting += 1
                 continue
-            printer=choose_printer(item,routing,PRINTER)
+            printer=select_printer(item)
             _, image, details = prepare(item, for_print=True)
             prepared[key] = (image, details, printer)
             ready_items.append(item)

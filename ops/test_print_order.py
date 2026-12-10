@@ -5,6 +5,14 @@ def item(id, text, created=0):
     return {'id':id, 'composition':text, 'createdAt':created}
 
 class PrintOrderTests(unittest.TestCase):
+    def test_primary_printer_handles_all_carriers_and_article_sets(self):
+        from printer_routing import primary_printer,PrinterRoutingError
+        for service in ('yandex','cdek','unknown'):
+            for composition in ('(A)','(B); (C)','(NEW_SKU)'):
+                self.assertEqual(primary_printer({'composition':composition,'deliveryService':service},'Chosen printer'),'Chosen printer')
+        with self.assertRaises(PrinterRoutingError):primary_printer({'composition':'(A)'},'')
+        with self.assertRaises(ValueError):primary_printer({'composition':'Нет артикула'},'Chosen printer')
+
     def test_groups_by_label_count_not_units(self):
         values = [item(1,'Товар (A) - 99'), item(2,'Товар (B) - 1'), item(3,'Товар (B) - 1')]
         self.assertEqual([v['id'] for v in grouped_print_order(values)], [2,3,1])

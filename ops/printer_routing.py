@@ -6,6 +6,14 @@ from print_order import group_key
 class PrinterRoutingError(ValueError):
     pass
 
+
+def primary_printer(item, printer):
+    """Все доставки и артикулы печатаются на одном выбранном принтере."""
+    if not isinstance(printer,str) or not printer.strip():
+        raise PrinterRoutingError('Выберите принтер на главной странице')
+    group_key(item)
+    return printer.strip()
+
 def normalize_routes(config):
     result=_normalize_article_routes(config)
     if isinstance(config,dict) and 'deliveryPrinters' in config:

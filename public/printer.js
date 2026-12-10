@@ -3,7 +3,7 @@ import {workflowTabs,workflowStatus,chronological} from '/order-workflow.js';
 const $=id=>document.getElementById(id);
 const printerIcon='<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><path d="M6 9V3h12v6M6 17H3V9h18v8h-3M6 14h12v7H6z"/><path d="M17 11h2"/></svg>';
 const copyIcon='<svg viewBox="0 0 20 24" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true"><path d="M5 6V2h12v16h-3M2 6h12v16H2z"/></svg>';
-let snapshot=null,devices=[],device='',carrier='all',status='new',query='',selected=new Set(),skuFilter=null,selection=false,range={from:Math.floor(Date.now()/1000)-172800,to:253402289999},busy=false,plan=null,hydratedDevice='',routesDraft=[];
+let snapshot=null,devices=[],device='',carrier='all',status='new',query='',selected=new Set(),skuFilter=null,selection=false,range={from:Math.floor(Date.now()/1000)-172800,to:253402289999},busy=false,plan=null,hydratedDevice='';
 let visible=[],deliveryItems=[],allPeriod=[],cloud=null,cloudAt=0,cloudFrom=null,verified=false;
 let archiveMode=false;
 let archiveCatalog=[],archiveLoaded=false,archiveLoading=false,archiveHistory={printed:{},uncertain:{}};
@@ -63,8 +63,9 @@ function paint(el,colors){el.style.background=colors?.[0]||'#e4e8ef';el.style.co
 function serviceBatch(service){return visible.filter(v=>v.deliveryService===service);}
 function renderDisabled(){
   const available=online()&&verified&&!snapshot?.busy;const printAvailable=available&&browserLease?.active===true;
-  for(const id of ['autoPrint','printInterval','printSelected','saveRoutes','archive','openArchive','startup','refreshPrinters'])$(id).disabled=busy||!available||(id==='printSelected'&&(!browserLease?.active||!visible.some(v=>selected.has(String(v.id)))));
+  for(const id of ['autoPrint','printInterval','printSelected','primaryPrinter','archive','openArchive','startup','refreshPrinters'])$(id).disabled=busy||!available||(id==='printSelected'&&(!browserLease?.active||!visible.some(v=>selected.has(String(v.id)))));
   $('autoPrint').disabled=busy||!available||!browserLease?.active;
+  $('primaryPrinter').disabled=busy||!available;
   $('refreshArticles').disabled=busy;$('refresh').disabled=busy;$('applyStart').disabled=busy;
   const unavailable=device==='browser'?(busy?'Подготовка PDF…':''):!online()?'Компьютер печати не на связи':busy||snapshot?.busy?'На компьютере выполняется другое действие':!verified?'Проверяем связь и историю печати':'';
   for(const [id,items] of [['printCurrent',visible],['printAll',visible],['printAllCdek',serviceBatch('cdek')],['printAllYandex',serviceBatch('yandex')]]){
@@ -123,6 +124,7 @@ async function refreshData(force=false){
   journal.sort((a,b)=>(b.at||0)-(a.at||0));
   snapshot={printers:[],printer:'',articles:[],routes:{enabled:false,routes:[]},startup:false,autoPrint:false,...local,
     items:[...items.values()],journal,connection:local?.connection||'amoCRM и общая история · сервер',archive:local?.archive||'Архив PDF доступен на компьютере печати'};
+  fillPrinter();
   $('connection').textContent=snapshot.connection;$('autoPrint').checked=snapshot.autoPrint;if(document.activeElement!==$('printInterval'))$('printInterval').value=String(snapshot.printInterval||300);
   $('archiveStatus').textContent=snapshot.archive;$('startup').checked=snapshot.startup;
   if(!$('settingsDialog').open)fillSettings();
@@ -227,31 +229,14 @@ function fillSettings(){
   const browserMode=false;$('settingsDialog').classList.toggle('browser-mode',browserMode);$('browserPrinterControls').hidden=!browserMode;$('modulePrinterControls').hidden=browserMode;$('useBrowserPrinting').hidden=true;
   $('browserSettingsPrint').disabled=busy||!verified||!visible.some(v=>v.canPrint);
   $('printerSource').textContent=online()?`Принтеры компьютера «${devices.find(v=>v.id===device)?.name}»: ${snapshot.printers.length}. Подключение amoCRM уже настроено на сервере.`:'Компьютер печати не на связи. Список принтеров появится после запуска его модуля.';
-  routesDraft=structuredClone(snapshot.routes.slots||snapshot.routes.routes||[]);while(routesDraft.length<4)routesDraft.push({printer:'',skus:[]});
-  const select=$('defaultPrinter');select.replaceChildren();for(const name of snapshot.printers){const o=node('option',name);o.value=name;select.append(o);}select.value=snapshot.printer;
-  for(const service of ['yandex','cdek']){
-    const value=snapshot.routes.deliveryPrinters?.[service]||[];
-    for(const printer of (Array.isArray(value)?value:[value])){
-      let row=routesDraft.find(row=>row.printer===printer);
-      if(!row){row={printer,skus:[]};routesDraft.push(row);}
-      row.services=[...new Set([...(row.services||[]),service])];
-    }
-  }
-  drawRoutes();renderJournal();
+  fillPrinter();renderJournal();
 }
-function drawRoutes(){
-  $('routes').replaceChildren();const skus=[...new Set([...snapshot.articles,...snapshot.items.flatMap(v=>v.skus),...routesDraft.flatMap(v=>v.skus)])].sort();
-  routesDraft.forEach((slot,index)=>{
-    const row=node('div',undefined,'route'),left=node('div');left.append(node('h3',`Принтер ${index+1}`));const select=node('select');select.setAttribute('aria-label',`Принтер ${index+1}`);
-    const empty=node('option','Не выбран');empty.value='';select.append(empty);
-    for(const name of snapshot.printers){const o=node('option',name);o.value=name;o.disabled=routesDraft.some((v,i)=>i!==index&&v.printer===name);select.append(o);}select.value=slot.printer;
-    select.onchange=()=>{slot.printer=select.value;if(!slot.printer)slot.skus=[];drawRoutes();};left.append(select);
-    for(const [service,text] of [['yandex','Яндекс доставка'],['cdek','СДЭК доставка']]){const label=node('label');const check=node('input');check.type='checkbox';check.checked=(slot.services||[]).includes(service);check.onchange=()=>{slot.services=check.checked?[...(slot.services||[]),service]:(slot.services||[]).filter(v=>v!==service);};label.append(check,document.createTextNode(text));left.append(label);}
-    const all=node('button','Выбрать все артикулы');all.disabled=!slot.printer;all.onclick=()=>{slot.skus=[...skus];drawRoutes();};left.append(all);
-    const clear=node('button','Очистить');clear.onclick=()=>{slot.printer='';slot.skus=[];slot.services=[];drawRoutes();};left.append(clear);row.append(left);
-    const chips=node('div',undefined,'routechips');for(const sku of skus){const label=node('label');const check=node('input');check.type='checkbox';check.checked=slot.skus.includes(sku);check.disabled=!slot.printer;check.onchange=()=>{slot.skus=check.checked?[...slot.skus,sku]:slot.skus.filter(s=>s!==sku);drawRoutes();};label.append(check,document.createTextNode(' '+sku));chips.append(label);}row.append(chips);$('routes').append(row);
-  });
-  $('routingStatus').textContent=snapshot.routes.error|| (snapshot.routes.enabled?'Назначения включены. Нераспределённые артикулы не печатаются.':'Для доставки без отдельного принтера действуют настройки по артикулам; до первой настройки — 4BARCODE 3B-T361U.');
+function fillPrinter(){
+  const select=$('primaryPrinter');select.replaceChildren();
+  const empty=node('option',online()?'Выберите принтер':'Нет связи с модулем');empty.value='';select.append(empty);
+  for(const name of snapshot?.printers||[]){const option=node('option',name);option.value=name;select.append(option);}
+  select.value=(snapshot?.printers||[]).includes(snapshot?.printer)?snapshot.printer:'';
+  $('printerStatus').textContent=select.value?'Для всех заявок':'';
 }
 function renderJournal(){
   if(!snapshot)return;const q=$('journalSearch').value.trim().toLowerCase();const entries=snapshot.journal.filter(v=>!q||[v.orderNumber,v.id,...(v.skus||[])].some(s=>String(s||'').toLowerCase().includes(q)));
@@ -290,7 +275,12 @@ $('browserSettingsPrint').onclick=action(async()=>{$('settingsDialog').close();a
 $('settings').onclick=()=>{fillSettings();$('settingsDialog').showModal();};
 for(const b of document.querySelectorAll('[data-close]'))b.onclick=()=>$(b.dataset.close).close();
 for(const b of $('settingsTabs').querySelectorAll('button'))b.onclick=()=>{for(const s of document.querySelectorAll('.settingspage'))s.hidden=s.id!==b.dataset.page;for(const x of $('settingsTabs').querySelectorAll('button'))x.classList.toggle('active',x===b);if(b.dataset.page==='journalPage')renderJournal();};
-$('saveRoutes').onclick=action(()=>command('settings',{printer:$('defaultPrinter').value,routes:{enabled:snapshot.routes.enabled||routesDraft.some(v=>v.skus.length),slots:routesDraft,deliveryPrinters:Object.fromEntries(['yandex','cdek'].map(service=>[service,routesDraft.filter(row=>row.printer&&(row.services||[]).includes(service)).map(row=>row.printer)]).filter(([,values])=>values.length))}}));
+$('primaryPrinter').onchange=action(async()=>{
+  const printer=$('primaryPrinter').value;if(!printer){fillPrinter();return;}
+  // Empty routes also disable the old delivery/SKU assignments in modules 2.6 and earlier.
+  try{await command('settings',{printer,routes:{enabled:false,routes:[],deliveryPrinters:{}}});}
+  catch(error){fillPrinter();throw error;}
+});
 $('refreshPrinters').onclick=action(async()=>{await command('printers');fillSettings();});
 $('startup').onchange=action(()=>command('startup',{enabled:$('startup').checked}));$('archive').onclick=action(()=>command('archive'));$('openArchive').onclick=action(()=>command('openArchive'));
 $('journalSearch').oninput=renderJournal;$('refreshJournal').onclick=action(async()=>{await refresh(true);renderJournal();});
