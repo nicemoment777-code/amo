@@ -7,6 +7,8 @@ try{
  const login=await post('/api/auth/login',{username:credentials.username,password:credentials.password});assert.equal(login.status,200);cookie=login.headers.get('set-cookie').split(';')[0];
  const html=await(await get('/')).text();assert.match(html,/модуль не нужен/);assert.ok(!/id="(?:primaryPrinter|device|cardScale|from|to)"/.test(html));assert.match(html,/data-card-scale="6"/);
  const js=await(await get('/printer.js')).text();assert.ok(!js.includes('127.0.0.1:38971')&&!js.includes('presence/acquire'));assert.match(js,/POLL=180000/);
+ const launcher=await get('/api/browser/silent-launcher');assert.match(launcher.headers.get('content-disposition'),/Snowbrick-AutoPrint.cmd/);assert.match(await launcher.text(),/kiosk-printing/);
+ assert.match(await(await get('/silent-print.js')).text(),/window.print\(\)/);assert.match(await(await get('/auto-print-model.js')).text(),/automaticJobAllowed/);
  const tabs=await(await get('/order-workflow.js')).text();assert.ok(!tabs.includes("['pickup'"));
  assert.equal((await post('/api/browser/presence/acquire',{client:'a'.repeat(32),localClient:'b'.repeat(32)})).status,409);
  const catalog=await(await get('/api/browser/catalog?from=0')).json();
@@ -17,6 +19,7 @@ try{
   assert.equal(response.status,202);const {id}=await response.json();let job;
   for(let attempt=0;attempt<180;attempt++){job=await(await get('/api/browser/print-jobs/'+id)).json();if(job.status!=='preparing')break;await new Promise(resolve=>setTimeout(resolve,1000));}
   assert.equal(job.status,'ready');assert.ok(job.ids.length);const pdf=Buffer.from(await(await get('/api/browser/print-jobs/'+id+'/pdf')).arrayBuffer());assert.equal(pdf.subarray(0,5).toString(),'%PDF-');
-  console.log(JSON.stringify({browserOnly:true,sixColumns:true,crmPollSeconds:180,catalog:catalog.items.length,prepared:job.ids.length,skipped:job.errors.length,pdfArchived:true,physicalPrints:0,confirmations:0}));
+  const manifest=await(await get('/api/browser/print-jobs/'+id+'/manifest')).json();assert.equal(manifest.pages.length,job.ids.length);const view=await get('/api/browser/print-jobs/'+id+'/print');assert.match(view.headers.get('content-security-policy'),/frame-ancestors 'self'/);assert.match(await view.text(),/silent-print.js/);
+  console.log(JSON.stringify({browserOnly:true,silentLauncher:true,printRenderer:true,sixColumns:true,crmPollSeconds:180,catalog:catalog.items.length,prepared:job.ids.length,skipped:job.errors.length,pdfArchived:true,physicalPrints:0,dispatchReservations:0,confirmations:0}));
  }
 }finally{if(cookie)await post('/api/auth/logout',{});}

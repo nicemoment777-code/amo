@@ -2,6 +2,7 @@ import {createBrowserPresence} from './browser-presence.mjs';
 import http from 'node:http';
 import {labelDownload} from './label-download.mjs';
 import {browserPdf} from './browser-pdf.mjs';
+import {printDocument} from './browser-raster.mjs';
 import {randomBytes} from 'node:crypto';
 import {webCatalog} from './web-catalog.mjs';
 import {readFile} from 'node:fs/promises';
@@ -20,9 +21,11 @@ async function readJson(req, limit) {
   catch { throw new Error('Некорректный JSON'); }
 }
 
-export function createApp({sync, auth, webhookSecret, amocrm, printAgentHash = '', labelHosts = [], printDevices, browserControl, browserPrinting, installerFile=new URL('./data/private/SnowbrickSetup.exe',import.meta.url)}) {
+export function createApp({sync, auth, webhookSecret, amocrm, printAgentHash = '', labelHosts = [], printDevices, browserControl, browserPrinting,browserDispatch, installerFile=new URL('./data/private/SnowbrickSetup.exe',import.meta.url)}) {
   const catalogs=new Map(),browserBatches=new Map();let preparingBrowser=false;
   const presence=createBrowserPresence({sessionActive:key=>auth.sessionActive?auth.sessionActive(key):true});
+  const autoPresence=createBrowserPresence({sessionActive:key=>auth.sessionActive?auth.sessionActive(key):true});
+  const printHistory=()=>{const value=printDevices.history();return {...value,uncertain:{...value.uncertain,...browserDispatch?.history().uncertain}};};
   const sessionId=req=>auth.sessionId?auth.sessionId(req):createHash('sha256').update(req.headers.cookie||'').digest('hex');
   const server = http.createServer(async (req, res) => {
     const json = (status, value) => { res.writeHead(status, {'Content-Type': 'application/json; charset=utf-8'}); res.end(JSON.stringify(value)); };
@@ -123,7 +126,7 @@ export function createApp({sync, auth, webhookSecret, amocrm, printAgentHash = '
         return json(result.status, result.error ? {error: result.error} : {ok: true});
       }
       if (req.method === 'POST' && path === '/api/auth/logout') {
-        if (auth.enabled){presence.releaseSession(sessionId(req));res.setHeader('Set-Cookie', auth.logout(req));}
+        if (auth.enabled){presence.releaseSession(sessionId(req));autoPresence.releaseSession(sessionId(req));res.setHeader('Set-Cookie', auth.logout(req));}
         return json(200, {ok: true});
       }
       const session = auth.session(req,res);
@@ -183,10 +186,29 @@ export function createApp({sync, auth, webhookSecret, amocrm, printAgentHash = '
       if (req.method === 'GET' && path === '/api/auth/session') return json(200, {enabled: auth.enabled, username: session?.username});
       if (browserControl && path.startsWith('/api/browser/')) {
         if (!auth.enabled || !session) return json(403,{error:'Войдите на сайт'});
-        if(browserPrinting&&path==='/api/browser/print-jobs'&&req.method==='POST')return json(202,await browserPrinting.start((await readJson(req,10000)).ids,session.username));
-        const jobPath=path.match(/^\/api\/browser\/print-jobs\/([a-f0-9]{48})(?:\/(pdf|confirm))?$/);
+        if(path==='/api/browser/silent-launcher'&&req.method==='GET'){const script=await readFile(new URL('./ops/start-silent-browser.cmd',import.meta.url));res.writeHead(200,{'Content-Type':'application/octet-stream','Content-Disposition':'attachment; filename="Snowbrick-AutoPrint.cmd"'});return res.end(script);}
+        if(browserDispatch&&req.method==='POST'&&path.startsWith('/api/browser/auto/')){
+          const body=await readJson(req,2048),key=sessionId(req);
+          if(path.endsWith('/acquire'))return json(200,autoPresence.acquire(key,body.client,'silent:'+body.client));
+          if(path.endsWith('/resume'))return json(200,autoPresence.resume(key,body.client,'silent:'+body.client));
+          if(path.endsWith('/renew'))return json(200,autoPresence.renew(key,body.client,body.lease));
+          if(path.endsWith('/release'))return json(200,autoPresence.release(key,body.client,body.lease));
+          if(path.endsWith('/finish'))return json(200,await browserDispatch.finish({token:body.token,client:body.client,owner:session.username}));
+          if(path.endsWith('/dispatch')){
+            if(!autoPresence.allowsPage(key,body.client,body.lease,'silent:'+body.client))return json(423,{error:'Автопечать активна в другом кабинете или связь потеряна.'});
+            const job=await browserPrinting.job(body.job,session.username);if(job.status!=='ready')return json(409,{error:'PDF ещё не готов'});
+            if(job.automatic){const state=printHistory();if(job.ids.some(id=>state.printed[id]||state.uncertain[id]))return json(409,{error:'Часть партии уже отправлялась. Автоматического повтора не будет.'});}
+            return json(200,await browserDispatch.reserve({jobId:job.id,ids:job.ids,owner:session.username,client:body.client,manual:!job.automatic}));
+          }
+          return json(404,{error:'Неизвестное действие автопечати'});
+        }
+        if(browserPrinting&&path==='/api/browser/print-jobs'&&req.method==='POST'){const body=await readJson(req,10000);return json(202,await browserPrinting.start(body.ids,session.username,{automatic:body.automatic===true}));}
+        const pagePath=path.match(/^\/api\/browser\/print-jobs\/([a-f0-9]{48})\/page\/(\d+)$/);
+        if(browserPrinting&&pagePath&&req.method==='GET'){const png=await browserPrinting.page(pagePath[1],session.username,Number(pagePath[2]));res.writeHead(200,{'Content-Type':'image/png'});return res.end(png);}
+        const jobPath=path.match(/^\/api\/browser\/print-jobs\/([a-f0-9]{48})(?:\/(pdf|confirm|manifest|print|print-css))?$/);
         if(browserPrinting&&jobPath){
           if(req.method==='GET'&&!jobPath[2])return json(200,await browserPrinting.job(jobPath[1],session.username));
+          if(req.method==='GET'&&['manifest','print','print-css'].includes(jobPath[2])){const {pages}=await browserPrinting.pages(jobPath[1],session.username);if(jobPath[2]==='manifest')return json(200,{pages});const document=printDocument(jobPath[1],pages);if(jobPath[2]==='print')res.setHeader('Content-Security-Policy',res.getHeader('Content-Security-Policy').replace("frame-ancestors 'none'","frame-ancestors 'self'"));res.writeHead(200,{'Content-Type':jobPath[2]==='print'?'text/html; charset=utf-8':'text/css'});return res.end(jobPath[2]==='print'?document.html:document.css);}
           if(req.method==='GET'&&jobPath[2]==='pdf'){const pdf=await browserPrinting.pdf(jobPath[1],session.username);const download=new URL(req.url,'http://localhost').searchParams.get('download')==='1';res.writeHead(200,{'Content-Type':'application/pdf','Content-Disposition':(download?'attachment':'inline')+'; filename="labels.pdf"'});return res.end(pdf);}
           if(req.method==='POST'&&jobPath[2]==='confirm')return json(200,await browserPrinting.confirm(jobPath[1],session.username));
           return json(405,{error:'Действие недоступно'});
@@ -212,11 +234,11 @@ export function createApp({sync, auth, webhookSecret, amocrm, printAgentHash = '
           if(!batch||batch.expires<Date.now())return json(409,{error:'Подтверждение истекло. Обновите историю.'});
           await printDevices.markBrowserPrinted(batch.ids);browserBatches.delete(body.token);return json(200,{ok:true});
         }
-        if (req.method==='GET' && path==='/api/browser/history') return json(200,printDevices.history());
+        if (req.method==='GET' && path==='/api/browser/history') return json(200,printHistory());
         if (req.method==='GET' && path==='/api/browser/catalog') {
           const from=Number(new URL(req.url,'http://localhost').searchParams.get('from'));
           if(!Number.isSafeInteger(from)||from<0||from>253402289999)return json(400,{error:'Некорректная дата'});
-          if(browserPrinting){const data=await browserPrinting.catalog(from);await printDevices.markShipped?.(data.items);const history=printDevices.history();return json(200,{items:webCatalog(data.items,history),journal:history.events,stale:!!data.stale,at:Date.now()});}
+          if(browserPrinting){const data=await browserPrinting.catalog(from);await printDevices.markShipped?.(data.items);const state=printHistory();return json(200,{items:webCatalog(data.items,state),journal:state.events,stale:!!data.stale,at:Date.now()});}
           let cached=catalogs.get(from);
           if(!cached || Date.now()-cached.at>=180000) {
             if(catalogs.size>=8)catalogs.delete(catalogs.keys().next().value);
@@ -237,8 +259,8 @@ export function createApp({sync, auth, webhookSecret, amocrm, printAgentHash = '
         if (req.method==='GET' && commandId) return json(200,browserControl.result(commandId));
         return json(404,{error:'Не найдено'});
       }
-      if (req.method==='GET' && ['/', '/printer.js','/printer.css','/printer-model.js','/order-workflow.js'].includes(path)) {
-        const name={'/':'printer.html','/printer.js':'printer.js','/printer.css':'printer.css','/printer-model.js':'printer-model.js','/order-workflow.js':'order-workflow.js'}[path];
+      if (req.method==='GET' && ['/', '/printer.js','/printer.css','/printer-model.js','/order-workflow.js','/silent-print.js','/auto-print-model.js'].includes(path)) {
+        const name={'/':'printer.html','/printer.js':'printer.js','/printer.css':'printer.css','/printer-model.js':'printer-model.js','/order-workflow.js':'order-workflow.js','/silent-print.js':'silent-print.js','/auto-print-model.js':'auto-print-model.js'}[path];
         const contents=await readFile(new URL('./public/'+name,import.meta.url));
         res.writeHead(200,{'Content-Type':(name.endsWith('.html')?'text/html':name.endsWith('.css')?'text/css':'text/javascript')+'; charset=utf-8'}); return res.end(contents);
       }

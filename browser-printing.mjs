@@ -3,9 +3,10 @@ import {join} from 'node:path';
 import {randomBytes} from 'node:crypto';
 import {prepareBrowserBatch} from './browser-pdf.mjs';
 import {labelDownload} from './label-download.mjs';
+import {rasterBrowserPdf} from './browser-raster.mjs';
 export const CRM_POLL_MS=180000;
-export function createBrowserPrinting({folder,amocrm,printDevices,labelHosts=[],download=labelDownload,builder=prepareBrowserBatch,now=Date.now}){
- let cache=null,active=false,ioTail=Promise.resolve();const running=new Set();
+export function createBrowserPrinting({folder,amocrm,printDevices,labelHosts=[],download=labelDownload,builder=prepareBrowserBatch,rasterizer=rasterBrowserPdf,now=Date.now}){
+ let cache=null,active=false,ioTail=Promise.resolve();const running=new Set(),rasters=new Map();
  const io=work=>{const result=ioTail.then(work);ioTail=result.catch(()=>{});return result;};
  const path=id=>{if(!/^[a-f0-9]{48}$/.test(id))throw Error('Некорректная партия');return join(folder,'jobs',id);};
  async function save(file,value){return io(async()=>{
@@ -44,10 +45,10 @@ export function createBrowserPrinting({folder,amocrm,printDevices,labelHosts=[],
    }
    return cache.promise.then(data=>({...data,items:data.items.filter(item=>item.createdAt>=from)}));
   },
-  async start(ids,owner){
+  async start(ids,owner,{automatic=false}={}){
    if(active)throw Object.assign(Error('Уже готовится партия этикеток. Дождитесь её завершения.'),{status:409});
    if(!Array.isArray(ids)||!ids.length||ids.length>100||ids.some(id=>!/^\d{1,20}$/.test(String(id))))throw Object.assign(Error('Выберите от 1 до 100 заявок'),{status:400});
-   const id=randomBytes(24).toString('hex'),job={id,owner,status:'preparing',total:new Set(ids.map(String)).size,done:0,ids:[],errors:[],at:now()};
+   const id=randomBytes(24).toString('hex'),job={id,owner,automatic:!!automatic,status:'preparing',total:new Set(ids.map(String)).size,done:0,ids:[],errors:[],at:now()};
    active=true;running.add(id);
    try{await save(join(path(id),'job.json'),job);}catch(error){active=false;running.delete(id);throw error;}
    (async()=>{
@@ -67,6 +68,12 @@ export function createBrowserPrinting({folder,amocrm,printDevices,labelHosts=[],
    return {id};
   },
   async job(id,owner){const {owner:unused,...job}=await readJob(id,owner);return job;},
+  async pages(id,owner){
+   const job=await readJob(id,owner);if(!['ready','confirmed'].includes(job.status))throw Error('PDF ещё не готов');
+   if(!rasters.has(id))rasters.set(id,(async()=>{try{return JSON.parse(await readFile(join(path(id),'pages.json'),'utf8'));}catch{await rasterizer(path(id));return JSON.parse(await readFile(join(path(id),'pages.json'),'utf8'));}})());
+   try{return await rasters.get(id);}catch(error){rasters.delete(id);throw error;}
+  },
+  async page(id,owner,index){const {pages}=await this.pages(id,owner);if(!Number.isInteger(index)||index<0||index>=pages.length)throw Error('Страница не найдена');return readFile(join(path(id),`page-${index}.png`));},
   async pdf(id,owner){const job=await readJob(id,owner);if(!['ready','confirmed'].includes(job.status))throw Error('PDF ещё не готов');return readFile(join(path(id),'labels.pdf'));},
   async confirm(id,owner){const job=await readJob(id,owner);if(job.status==='confirmed')return {ok:true};if(job.status!=='ready')throw Error('Нет готовой партии');await printDevices.markBrowserPrinted(job.ids);job.status='confirmed';await save(join(path(id),'job.json'),job);return {ok:true};}
  };

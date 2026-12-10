@@ -4,7 +4,8 @@ export function workflowStatus(item,now=Date.now()/1000) {
     if(item.deliveryStage==='pickup')return 'waiting';
     return item.deliveryStage;
   }
-  if(item.confirmed)return 'printed';
+  if(item.confirmed||item.browserDispatched)return 'printed';
+  if(item.reserved)return 'errors';
   if(item.printError||item.statusText==='Печать не подтверждена'||item.hasLabel&&!item.skus?.length)return 'errors';
   return 'new';
 }

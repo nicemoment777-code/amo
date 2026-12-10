@@ -8,6 +8,7 @@ import {createPrintDevices} from './print-devices.mjs';
 import {createBrowserControl} from './browser-control.mjs';
 import {createBrowserPrinting,CRM_POLL_MS} from './browser-printing.mjs';
 import {fileURLToPath} from 'node:url';
+import {createBrowserDispatch} from './browser-dispatch.mjs';
 
 const port = Number(process.env.PORT || 3080);
 const auth = createAuth(process.env,{sessionFile:new URL('./data/auth-sessions.json',import.meta.url)}); // Persistent hashes only; fail closed on invalid storage.
@@ -17,6 +18,7 @@ const sync = await createSync(client, new URL('./data/', import.meta.url), proce
 const amocrm = await createAmoCrm(new URL('./data/amocrm.json', import.meta.url), auth.origin);
 const printDevices = await createPrintDevices(new URL('./data/print-devices.json', import.meta.url));
 const browserControl = await createBrowserControl(new URL('./data/browser-commands.json', import.meta.url));
+const browserDispatch=await createBrowserDispatch(new URL('./data/browser-dispatch.json',import.meta.url));
 const labelHosts=(process.env.PRINT_LABEL_HOSTS||'').split(',').filter(Boolean);
 const browserPrinting=createBrowserPrinting({folder:fileURLToPath(new URL('./data/browser-printing/',import.meta.url)),amocrm,printDevices,labelHosts});
 let checkingShipped=false;
@@ -27,5 +29,5 @@ async function checkShipped(){
 checkShipped();const shippedTimer=setInterval(checkShipped,CRM_POLL_MS);shippedTimer.unref();
 const refreshTimer = setInterval(() => { amocrm.refreshDue().catch(() => {}); }, 60000);
 refreshTimer.unref();
-const server = createApp({sync, auth, webhookSecret: process.env.CDEK_WEBHOOK_SECRET, amocrm, printAgentHash: process.env.PRINT_AGENT_TOKEN_HASH, labelHosts, printDevices, browserControl,browserPrinting});
+const server = createApp({sync, auth, webhookSecret: process.env.CDEK_WEBHOOK_SECRET, amocrm, printAgentHash: process.env.PRINT_AGENT_TOKEN_HASH, labelHosts, printDevices, browserControl,browserPrinting,browserDispatch});
 server.listen(port, '127.0.0.1', () => { console.log(`CDEK dashboard: http://127.0.0.1:${port}`); sync.start(); });
