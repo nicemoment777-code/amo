@@ -74,6 +74,16 @@ test('CRM print sync preserves Retry-After without exposing provider bodies',asy
  assert.equal(state.calls.filter(v=>v.method==='PATCH').length,1);
 });
 
+test('CRM print-sync diagnostics distinguish HTTP GET, HTTP PATCH and transport timeout without provider details',async t=>{
+ const x=await printedFixture(t);x.state.patch=()=>new Response('private body contains personal data',{status:400});
+ await assert.rejects(x.service.markPrinted(100),error=>error.httpStatus===400&&error.errorKind==='http-patch'&&!error.message.includes('private body'));
+ x.state.patch=()=>{throw Object.assign(Error('private URL'),{name:'TimeoutError'});};
+ await assert.rejects(x.service.markPrinted(100),error=>error.errorKind==='timeout'&&!error.message.includes('private URL'));
+ const y=await fixture(t,{fetcher:async url=>url.endsWith('/oauth2/access_token')?Response.json({access_token:'access',refresh_token:'refresh',expires_in:3600}):new Response('private pipeline body',{status:403})});
+ await y.service.configure(credentials);await y.service.callback(params(y.service.start('owner')),'owner');
+ await assert.rejects(y.service.markPrinted(100),error=>error.httpStatus===403&&error.errorKind==='http-get'&&!error.message.includes('private pipeline'));
+});
+
 test('OAuth state is session-bound, single-use and expires; account is fixed', async t => {
   let clock = 0;
   const {service, calls} = await fixture(t, {now: () => clock});

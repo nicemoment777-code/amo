@@ -132,6 +132,7 @@ def compile_csharp(sources,output,**options):
 
 def inspect_assembly(assembly,references,report=None):
     inspector=ROOT/'build'/'InspectDotNetAssembly.exe'
+    inspector.parent.mkdir(parents=True,exist_ok=True)
     compiler,_=toolchain()
     subprocess.run(compiler_command(compiler,references,[ROOT/'ops'/'InspectDotNetAssembly.cs'],inspector),check=True)
     command=([str(inspector)] if os.name=='nt' else ['mono',str(inspector)])+[str(Path(assembly).resolve()),str(references)]

@@ -11,7 +11,7 @@ export function createCrmPrintSync({printDevices,amocrm,onChanged=async()=>{}}){
      let result;
      try{result=await amocrm.markPrinted(entry.id);}
      catch(error){
-      await printDevices.crmResult(entry.id,entry.version,{ok:false,actionRequired:error?.actionRequired===true,retryAfterMs:error?.retryAfterMs});
+      await printDevices.crmResult(entry.id,entry.version,{ok:false,actionRequired:error?.actionRequired===true,retryAfterMs:error?.retryAfterMs,httpStatus:error?.httpStatus,errorKind:error?.errorKind});
       totals.failed++;
       // A provider/configuration outage must not trigger a burst for every remaining order.
       break;

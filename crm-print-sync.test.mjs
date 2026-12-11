@@ -1,5 +1,5 @@
 import test from 'node:test';import assert from 'node:assert/strict';
-import {mkdtemp,rm} from 'node:fs/promises';import {tmpdir} from 'node:os';import {join} from 'node:path';import {pathToFileURL} from 'node:url';
+import {mkdtemp,rm,readFile} from 'node:fs/promises';import {tmpdir} from 'node:os';import {join} from 'node:path';import {pathToFileURL} from 'node:url';
 import {createPrintDevices} from './print-devices.mjs';import {createCrmPrintSync} from './crm-print-sync.mjs';
 async function setup(t){const dir=await mkdtemp(join(tmpdir(),'crm-print-worker-'));t.after(()=>rm(dir,{recursive:true,force:true}));let clock=100000;const file=pathToFileURL(join(dir,'devices.json'));const devices=await createPrintDevices(file,{now:()=>clock});return {devices,file,now:()=>clock,tick:ms=>clock+=ms};}
 
@@ -36,4 +36,12 @@ test('crash after a successful CRM mutation before durable acknowledgement is sa
 test('uncertain reservations and CRM-shipped archival never create a status-update request',async t=>{
  const x=await setup(t);await x.devices.claim(1,'device');await x.devices.markShipped([{id:2,shipped:true},{id:3,createdAt:1}]);
  const worker=createCrmPrintSync({printDevices:x.devices,amocrm:{markPrinted:()=>assert.fail('No confirmed physical print')}});assert.deepEqual(await worker.run(),{processed:0,updated:0,skipped:0,failed:0});
+});
+
+test('failed sync stores only allowlisted HTTP diagnostics and never the provider message',async t=>{
+ const x=await setup(t);await x.devices.markOwnerPrinted(1);
+ const worker=createCrmPrintSync({printDevices:x.devices,amocrm:{markPrinted:()=>{throw Object.assign(Error('private order body, URL and credentials'),{httpStatus:400,errorKind:'http-patch'});}}});
+ await worker.run();let disk=JSON.parse(await readFile(x.file,'utf8'));assert.equal(disk.crmPrintSync['1'].diagnosticHttpStatus,400);assert.equal(disk.crmPrintSync['1'].diagnosticErrorKind,'http-patch');assert.match(worker.status().lastError,/HTTP 400/);assert.doesNotMatch(JSON.stringify(disk),/private order|credentials/);
+ x.tick(60000);const pending=x.devices.crmPending()[0];await x.devices.crmResult('1',pending.version,{ok:false,httpStatus:'private URL',errorKind:'private credentials'});
+ disk=JSON.parse(await readFile(x.file,'utf8'));assert.equal(disk.crmPrintSync['1'].diagnosticHttpStatus,null);assert.equal(disk.crmPrintSync['1'].diagnosticErrorKind,'unknown');assert.doesNotMatch(JSON.stringify(disk),/private URL|private credentials/);
 });

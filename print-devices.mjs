@@ -152,10 +152,12 @@ export async function createPrintDevices(file, {now = Date.now} = {}) {
       id=validId(id);const entry=data.crmPrintSync[id];
       if(!entry||entry.version!==version||entry.status!=='pending')return {recorded:false};
       let next;
-      if(result.ok===true)next={...entry,status:'done',completedAt:now(),outcome:String(result.outcome||'updated'),actionRequired:false};
+      if(result.ok===true)next={...entry,status:'done',completedAt:now(),outcome:String(result.outcome||'updated'),actionRequired:false,diagnosticHttpStatus:null,diagnosticErrorKind:null};
       else{
         const attempts=entry.attempts+1,delay=Math.min(3600000,60000*2**Math.min(attempts-1,6)),hint=Number(result.retryAfterMs),retry=Number.isFinite(hint)&&hint>0?Math.min(hint,86400000):0;
-        next={...entry,attempts,nextAt:now()+Math.max(delay,retry),lastAt:now(),actionRequired:result.actionRequired===true,message:result.actionRequired===true?'Проверьте уникальные этапы «Документы на печать» и «Напечатано» в amoCRM.':'Не удалось обновить этап amoCRM. Сведения будут отправлены повторно без повторной печати.'};
+        const httpStatus=Number.isInteger(result.httpStatus)&&result.httpStatus>=400&&result.httpStatus<=599?result.httpStatus:null;
+        const errorKind=['http-get','http-patch','network','timeout','storage','auth','invalid-response','stage-config'].includes(result.errorKind)?result.errorKind:'unknown';
+        next={...entry,attempts,nextAt:now()+Math.max(delay,retry),lastAt:now(),actionRequired:result.actionRequired===true,diagnosticHttpStatus:httpStatus,diagnosticErrorKind:errorKind,message:result.actionRequired===true?'Проверьте уникальные этапы «Документы на печать» и «Напечатано» в amoCRM.':'Не удалось обновить этап amoCRM'+(httpStatus?' (HTTP '+httpStatus+')':'')+'. Сведения будут отправлены повторно без повторной печати.'};
       }
       await save({...data,crmPrintSync:{...data.crmPrintSync,[id]:next}});return {recorded:true};
     }),

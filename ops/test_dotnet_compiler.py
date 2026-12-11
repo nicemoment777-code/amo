@@ -5,12 +5,23 @@ import io
 from pathlib import Path
 import tempfile
 import unittest
+from types import SimpleNamespace
 from unittest.mock import patch
 from zipfile import ZipFile
 import dotnet_compiler as compiler
 
 
 class MicrosoftCompilerTests(unittest.TestCase):
+    def test_inspector_creates_output_directory_in_a_clean_checkout(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root=Path(folder)
+            def run(command,**kwargs):
+                if any(value.startswith('/out:') for value in command):
+                    self.assertTrue((root/'build').is_dir())
+                return SimpleNamespace(stdout='{}')
+            with patch.object(compiler,'ROOT',root),patch.object(compiler,'toolchain',return_value=(root/'csc.exe',root/'refs')),patch.object(compiler.subprocess,'run',side_effect=run):
+                compiler.inspect_assembly(root/'Setup.exe',root/'refs')
+
     def package(self,folder,entry='tasks/net472/csc.exe',content=b'synthetic-not-executable'):
         output=io.BytesIO()
         with ZipFile(output,'w') as archive: archive.writestr(entry,content)
