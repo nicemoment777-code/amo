@@ -103,6 +103,10 @@ export function createApp({sync, auth, webhookSecret, amocrm, printAgentHash = '
           const body = await readJson(req, 1024);
           if(path.endsWith('/claim')&&browserControl&&!presence.allows(owner+':'+req.headers['x-print-client']))return json(423,{error:'Печать приостановлена: откройте личный кабинет на этом компьютере.'});
           if(path.endsWith('/claim')&&browserDispatch?.history().uncertain[String(body.id)])return json(200,{claimed:false});
+          if(path.endsWith('/claim')&&printingMode==='module'&&browserPrinting?.item){
+            const item=await browserPrinting.item(body.id),stage=String(item.stageName||'').trim().toLowerCase().replace(/\s+/g,' ');
+            if(stage!=='документы на печать')return json(409,{error:'Автоматическая печать ожидает этап «Документы на печать» в amoCRM.'});
+          }
           const result=path.endsWith('/claim')?await printDevices.claim(body.id,owner):await printDevices.complete(body.id,owner);if(path.endsWith('/complete'))syncPrintedStage();return json(200,result);
         }
         if (req.method !== 'GET') return json(405, {error: 'Требуется GET'});

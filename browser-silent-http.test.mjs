@@ -18,7 +18,7 @@ async function setup(t,printingMode='browser') {
   const folder = await mkdtemp(join(tmpdir(), 'silent-http-'));
   let server;
   t.after(async () => {if (server) await new Promise(resolve => server.close(resolve));await rm(folder, {recursive: true, force: true});});
-  const items = [101, 102].map(id => ({id, createdAt: Math.floor(Date.now() / 1000), composition: '(TEST_RED)', hasLabel: true, deliveryService: 'yandex'}));
+  const items = [101, 102].map(id => ({id, createdAt: Math.floor(Date.now() / 1000),stageName:'Документы на печать', composition: '(TEST_RED)', hasLabel: true, deliveryService: 'yandex'}));
   const amocrm = {
     printCandidates: async () => ({items}),
     printLabel: async id => ({url: 'https://labels.example.test/source.pdf', item: items.find(item => item.id === Number(id))})
@@ -69,7 +69,7 @@ async function setup(t,printingMode='browser') {
     const lease = await response.json();assert.equal(lease.active, true);return lease;
   }
   const agent=(path,body)=>fetch(url+'/api/print-agent/'+path,{method:body?'POST':'GET',headers:{Authorization:'Bearer '+token,'X-Print-Client':CLIENT_A,'Content-Type':'application/json'},...(body?{body:JSON.stringify(body)}:{})});
-  return {get, post, job, acquire, dispatch, dispatchFile, devices, control, agent,stageRuns:()=>stageRuns,rasterCalls: () => rasterCalls};
+  return {get, post, job, acquire, dispatch, dispatchFile, devices, control, agent,items,stageRuns:()=>stageRuns,rasterCalls: () => rasterCalls};
 }
 
 test('module mode restores local presence, preserves dispatch history and rejects the old silent automatic path',async t=>{
@@ -89,9 +89,14 @@ test('module mode restores local presence, preserves dispatch history and reject
   const history=await (await x.agent('history')).json();assert.equal(history.uncertain['101'].status,'browser-dispatched');assert.equal(history.printed['101'],undefined);
   assert.deepEqual(await (await x.agent('claim',{id:101})).json(),{claimed:false});
   assert.deepEqual(await (await x.agent('claim',{id:102})).json(),{claimed:true});
+  x.items.push({...x.items[0],id:103,stageName:'Новая заявка'});
+  assert.equal((await x.agent('claim',{id:103})).status,409,'automatic printing takes documents only; a waiting stage never becomes printed');
+  assert.equal(x.devices.history().uncertain['103'],undefined);
+  x.items.at(-1).stageName='Документы на печать';
+  assert.deepEqual(await (await x.agent('claim',{id:103})).json(),{claimed:true});
   const catalog=await (await x.get('/api/browser/catalog?from=0')).json();assert.equal(catalog.printingMode,'module');assert.equal(catalog.items[0].browserDispatched,true);
   assert.equal((await x.post('/api/browser/presence/release',{client:CLIENT_A,lease:lease.lease})).status,200);
-  assert.equal((await x.agent('claim',{id:103})).status,423);
+  assert.equal((await x.agent('claim',{id:104})).status,423);
 });
 
 test('CRM sync status is authenticated and owner print confirmation triggers metadata sync only',async t=>{
