@@ -49,6 +49,7 @@ rm -rf "$RELEASE/data"
 ln -s /var/lib/amo "$RELEASE/data"
 
 cd "$RELEASE"
+node ops/repair-snapshot-access.mjs
 node --test
 python3 ops/test_browser_pdf.py
 
