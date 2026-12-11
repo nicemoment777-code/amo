@@ -150,6 +150,12 @@ def check_current_version(metadata):
         raise RuntimeError('Public installer payload version does not match current AppInfo.cs; publish the matching public installer first')
 
 
+def check_runtime():
+    compiler,_=toolchain()
+    command=([str(compiler)] if os.name=='nt' else ['mono',str(compiler)])+['/nologo','/version']
+    subprocess.run(command,check=True)
+
+
 def main():
     parser=argparse.ArgumentParser()
     parser.add_argument('--verify-pins',action='store_true')
@@ -157,8 +163,10 @@ def main():
     parser.add_argument('--payload');parser.add_argument('--token-file');parser.add_argument('--output')
     parser.add_argument('--inspect');parser.add_argument('--report')
     parser.add_argument('--check-current-version',action='store_true')
+    parser.add_argument('--check-runtime',action='store_true')
     args=parser.parse_args()
     if args.verify_pins: verify_pins()
+    if args.check_runtime: check_runtime()
     if args.check_current_version and not args.inspect: parser.error('--check-current-version requires --inspect')
     if args.inspect:
         _,references=toolchain();metadata=inspect_assembly(args.inspect,references,args.report)

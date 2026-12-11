@@ -54,9 +54,10 @@ class MicrosoftCompilerTests(unittest.TestCase):
 
     def test_public_and_private_entrypoints_use_same_pinned_compiler(self):
         workflow=(compiler.ROOT/'.github'/'workflows'/'private-installer.yml').read_text(encoding='utf-8')
-        self.assertNotIn('mcs ',workflow);self.assertNotIn('mono-devel',workflow)
-        self.assertEqual(workflow.count('python3 ops/dotnet_compiler.py'),3)
+        self.assertNotIn('mcs -',workflow)
+        self.assertEqual(workflow.count('python3 ops/dotnet_compiler.py'),4)
         self.assertIn('--verify-pins',workflow)
+        self.assertLess(workflow.index('--check-runtime'),workflow.index('PRECONNECTED:'))
         self.assertLess(workflow.index('--check-current-version'),workflow.index('mono extract.exe'))
         for name in ('build-personal-installer.ps1','test-personal-installer.ps1'):
             source=(compiler.ROOT/'ops'/name).read_text(encoding='utf-8-sig')

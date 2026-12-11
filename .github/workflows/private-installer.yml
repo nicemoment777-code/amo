@@ -9,7 +9,11 @@ jobs:
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
-      - run: sudo apt-get update -qq && sudo apt-get install -y -qq --no-install-recommends mono-runtime libmono-system4.0-cil libmono-system-core4.0-cil libmono-system-configuration4.0-cil libmono-system-xml4.0-cil libmono-system-xml-linq4.0-cil libmono-system-numerics4.0-cil libmono-microsoft-csharp4.0-cil libmono-system-io-compression4.0-cil libmono-system-io-compression-filesystem4.0-cil sshpass
+      # mono-devel supplies runtime facades such as netstandard 2.0 for Roslyn.
+      # Its mcs compiler and reference assemblies are not used for Windows output.
+      - run: sudo apt-get update -qq && sudo apt-get install -y -qq --no-install-recommends mono-devel sshpass
+      - name: Check Microsoft compiler runtime before loading private build credentials
+        run: python3 ops/dotnet_compiler.py --verify-pins --check-runtime
       - name: Build and upload owner-only installer
         env:
           PRECONNECTED: ${{ secrets.PRINT_AGENT_PRECONNECTED_TOKEN }}
@@ -24,7 +28,7 @@ jobs:
           [[ "$PRECONNECTED" =~ ^[A-Za-z0-9_-]{32,128}$ ]]
           trap 'rm -f access.txt SnowbrickPersonalSetup.exe payload.zip' EXIT
           curl -fsSL https://github.com/nicemoment777-code/amo/releases/download/windows-web-agent/SnowbrickSetup.exe -o PublicSetup.exe
-          python3 ops/dotnet_compiler.py --verify-pins --kind extractor --output extract.exe
+          python3 ops/dotnet_compiler.py --kind extractor --output extract.exe
           python3 ops/dotnet_compiler.py --inspect PublicSetup.exe --check-current-version --report public-installer-references.json
           mono extract.exe PublicSetup.exe original-payload.zip
           python3 - <<'PY'
