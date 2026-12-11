@@ -19,5 +19,6 @@ try{
  const second=await(await get('/api/browser/catalog?from=0')).json();assert.equal(second.items.length,catalog.items.length);
  assert.equal((await post('/api/browser/auto/acquire',{client:'f'.repeat(32)})).status,409);
  const installer=await get('/api/printing/installer');const reader=installer.body.getReader(),first=await reader.read();assert.equal(Buffer.from(first.value).subarray(0,2).toString(),'MZ');await reader.cancel();
- console.log(JSON.stringify({moduleMode:true,twoPrinters:true,deliveryRouting:true,skuRouting:false,sixColumns:true,compactSpinner:true,crmPollSeconds:300,catalog:catalog.items.length,historyPrinted:Object.keys(history.printed).length,historyUncertain:Object.keys(history.uncertain).length,historyEvents:history.events.length,privateInstaller:true,legacySilentBlocked:true,physicalPrints:0,settingsChanges:0}));
+ const installerFile=await readFile('/var/lib/amo/private/SnowbrickSetup.exe');assert.ok(installerFile.includes(Buffer.from('2.8.0.0','utf16le')),'Published installer must contain version 2.8.0.0');
+ console.log(JSON.stringify({moduleMode:true,twoPrinters:true,deliveryRouting:true,skuRouting:false,sixColumns:true,compactSpinner:true,crmPollSeconds:300,catalog:catalog.items.length,historyPrinted:Object.keys(history.printed).length,historyUncertain:Object.keys(history.uncertain).length,historyEvents:history.events.length,privateInstaller:true,installerVersion:'2.8.0.0',legacySilentBlocked:true,physicalPrints:0,settingsChanges:0}));
 }finally{if(cookie)await post('/api/auth/logout',{});}
