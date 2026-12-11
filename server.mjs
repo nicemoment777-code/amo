@@ -29,5 +29,5 @@ async function checkShipped(){
 checkShipped();const shippedTimer=setInterval(checkShipped,CRM_POLL_MS);shippedTimer.unref();
 const refreshTimer = setInterval(() => { amocrm.refreshDue().catch(() => {}); }, 60000);
 refreshTimer.unref();
-const server = createApp({sync, auth, webhookSecret: process.env.CDEK_WEBHOOK_SECRET, amocrm, printAgentHash: process.env.PRINT_AGENT_TOKEN_HASH, labelHosts, printDevices, browserControl,browserPrinting,browserDispatch});
+const server = createApp({sync, auth, webhookSecret: process.env.CDEK_WEBHOOK_SECRET, amocrm, printAgentHash: process.env.PRINT_AGENT_TOKEN_HASH, labelHosts, printDevices, browserControl,browserPrinting,browserDispatch,printingMode:'module'});
 server.listen(port, '127.0.0.1', () => { console.log(`CDEK dashboard: http://127.0.0.1:${port}`); sync.start(); });

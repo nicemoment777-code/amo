@@ -41,6 +41,9 @@ def merge_history(folder,state):
     printed={**state.get('printed',{})}
     for key,value in remote.get('printed',{}).items():
         printed[key]={**value,'serverConfirmed':True}
+    uncertain={**state.get('uncertain',{})}
     for key,value in remote.get('uncertain',{}).items():
         printed.setdefault(key,value)
-    return {**state,'printed':printed}
+        if value.get('status') in ('browser-submitting','browser-dispatched') and key not in remote.get('printed',{}) and printed[key].get('status') not in ('submitted','owner-marked','crm-shipped','owner-date-archive','browser-confirmed'):
+            uncertain.setdefault(key,{**value,'source':'browser'})
+    return {**state,'printed':printed,'uncertain':uncertain}

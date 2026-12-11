@@ -1,18 +1,55 @@
-import {mkdir,writeFile,readFile,rename} from 'node:fs/promises';
+import {mkdir,writeFile,readFile,rename,stat} from 'node:fs/promises';
 import {join} from 'node:path';
-import {randomBytes} from 'node:crypto';
+import {randomBytes,createHash} from 'node:crypto';
 import {prepareBrowserBatch} from './browser-pdf.mjs';
 import {labelDownload} from './label-download.mjs';
 import {rasterBrowserPdf} from './browser-raster.mjs';
-export const CRM_POLL_MS=180000;
+export const CRM_POLL_MS=300000;
 export function createBrowserPrinting({folder,amocrm,printDevices,labelHosts=[],download=labelDownload,builder=prepareBrowserBatch,rasterizer=rasterBrowserPdf,now=Date.now}){
- let cache=null,active=false,ioTail=Promise.resolve();const running=new Set(),rasters=new Map();
+ let cache=null,active=false,ioTail=Promise.resolve(),catalogVersion=0;const running=new Set(),rasters=new Map(),metadata=new Map(),downloads=new Map();
  const io=work=>{const result=ioTail.then(work);ioTail=result.catch(()=>{});return result;};
  const path=id=>{if(!/^[a-f0-9]{48}$/.test(id))throw Error('Некорректная партия');return join(folder,'jobs',id);};
- async function save(file,value){return io(async()=>{
-  await mkdir(join(file,'..'),{recursive:true,mode:0o700});const tmp=file+'.tmp';await writeFile(tmp,JSON.stringify(value),{mode:0o600});
+ async function writeAtomic(file,content){return io(async()=>{
+  await mkdir(join(file,'..'),{recursive:true,mode:0o700});const tmp=file+'.tmp';await writeFile(tmp,content,{mode:0o600});
   for(let attempt=0;;attempt++){try{await rename(tmp,file);return;}catch(error){if(attempt>=10||!['EPERM','EACCES','EBUSY'].includes(error.code))throw error;await new Promise(resolve=>setTimeout(resolve,25));}}
  });}
+ const save=(file,value)=>writeAtomic(file,JSON.stringify(value));
+ const digest=value=>createHash('sha256').update(value).digest('hex');
+ const orderId=id=>{const key=String(id);if(!/^\d{1,20}$/.test(key))throw Error('Некорректная заявка');return key;};
+ async function savedCatalog(){
+  const saved=await io(async()=>JSON.parse(await readFile(join(folder,'orders.json'),'utf8')));
+  if(!Array.isArray(saved.items)||!Number.isFinite(saved.at)||saved.at>now())throw Error('Сохранённый каталог недоступен');
+  return saved;
+ }
+ function catalog(from=0){
+  if(!cache||!cache.inflight&&now()-cache.at>=CRM_POLL_MS){
+   const entry={at:now(),inflight:true};cache=entry;
+   entry.promise=(async()=>{
+    let saved;try{saved=await savedCatalog();}catch{}
+    if(saved&&now()-saved.at<CRM_POLL_MS){entry.at=saved.at;return saved;}
+    try{
+     const data=await amocrm.printCandidates(0,false,{details:true});entry.at=now();catalogVersion++;
+     await save(join(folder,'orders.json'),{...data,at:entry.at});return data;
+    }catch(error){
+     if(saved){entry.at=now();return {...saved,stale:true};}
+     if(cache===entry)cache=null;throw error;
+    }
+   })().finally(()=>{entry.inflight=false;});
+  }
+  return cache.promise.then(data=>({...data,items:data.items.filter(item=>item.createdAt>=from)}));
+ }
+ function labelMetadata(id){
+  id=orderId(id);let entry=metadata.get(id);
+  if(!entry||!entry.inflight&&(entry.version!==catalogVersion||now()-entry.at>=CRM_POLL_MS)){
+   entry={at:now(),version:catalogVersion,inflight:true};metadata.set(id,entry);
+   entry.promise=Promise.resolve().then(()=>amocrm.printLabel(id)).then(result=>{
+    const url=new URL(result.url);
+    if(url.protocol!=='https:'||url.port||url.username||url.password||!labelHosts.includes(url.hostname))throw Error('Этикетка недоступна');
+    entry.at=now();return result;
+   }).catch(error=>{if(metadata.get(id)===entry)metadata.delete(id);throw error;}).finally(()=>{entry.inflight=false;});
+  }
+  return entry.promise;
+ }
  async function readJob(id,owner){
   let job;const file=join(path(id),'job.json');
   try{job=await io(async()=>JSON.parse(await readFile(file,'utf8')));}catch{throw Error('Партия не найдена. Подготовьте этикетки заново.');}
@@ -25,26 +62,32 @@ export function createBrowserPrinting({folder,amocrm,printDevices,labelHosts=[],
   return job;
  }
  async function label(id){
-  const result=await amocrm.printLabel(id),url=new URL(result.url);
-  if(url.protocol!=='https:'||url.port||url.username||url.password||!labelHosts.includes(url.hostname))throw Error('Этикетка недоступна');
-  const response=await download(url,{service:result.item.deliveryService});if(!response.ok)throw Error('Хранилище этикеток недоступно');
-  const reader=response.body.getReader(),chunks=[];let length=0;
-  try{while(true){const {done,value}=await reader.read();if(done)break;length+=value.length;if(length>10e6)throw Error('Слишком большой PDF');chunks.push(value);}}finally{await reader.cancel();}
-  const content=Buffer.concat(chunks);if(content.subarray(0,5).toString()!=='%PDF-')throw Error('Нет PDF');
-  const service=result.item.deliveryService==='yandex'?'yandex':'cdek';await mkdir(join(folder,'labels',service),{recursive:true,mode:0o700});
-  await writeFile(join(folder,'labels',service,String(id)+'.pdf'),content,{mode:0o600});return {...result,content};
+  id=orderId(id);const result=await labelMetadata(id),url=new URL(result.url);
+  const service=result.item.deliveryService;
+  if(!['yandex','cdek'].includes(service))throw Error('Не определена служба доставки');
+  // Source identity, not an expiring timer, invalidates PDF bytes. Older versions remain archived.
+  const sourceHash=digest(url.href),key=service+'/'+id+'/'+sourceHash;
+  if(!downloads.has(key))downloads.set(key,(async()=>{
+   const base=join(folder,'labels',service,id+'-'+sourceHash),pdf=base+'.pdf',meta=base+'.json';
+   try{
+    const saved=await io(async()=>JSON.parse(await readFile(meta,'utf8')));
+    if((await stat(pdf)).size>10e6)throw Error('Слишком большой PDF');
+    const content=await readFile(pdf);
+    if(saved.sourceHash===sourceHash&&saved.sha256===digest(content)&&content.subarray(0,5).toString()==='%PDF-')return content;
+   }catch{}
+   const response=await download(url,{service});if(!response.ok)throw Error('Хранилище этикеток недоступно');
+   const reader=response.body.getReader(),chunks=[];let length=0;
+   try{while(true){const {done,value}=await reader.read();if(done)break;length+=value.length;if(length>10e6)throw Error('Слишком большой PDF');chunks.push(value);}}finally{await reader.cancel();}
+   const content=Buffer.concat(chunks);if(content.subarray(0,5).toString()!=='%PDF-')throw Error('Нет PDF');
+   await writeAtomic(pdf,content);await save(meta,{sourceHash,sha256:digest(content),at:now(),item:result.item});return content;
+  })());
+  const pending=downloads.get(key);
+  try{return {...result,content:await pending};}finally{if(downloads.get(key)===pending)downloads.delete(key);}
  }
  return {
-  catalog(from=0){
-   if(!cache||!cache.inflight&&now()-cache.at>=CRM_POLL_MS){
-    const entry={at:now(),inflight:true};
-    entry.promise=amocrm.printCandidates(0,false,{details:true}).then(async data=>{await save(join(folder,'orders.json'),{at:now(),...data});return data;}).catch(async error=>{
-     try{const saved=await io(async()=>JSON.parse(await readFile(join(folder,'orders.json'),'utf8')));if(!Array.isArray(saved.items))throw error;return {...saved,stale:true};}
-     catch{if(cache===entry)cache=null;throw error;}
-    }).finally(()=>{entry.inflight=false;});cache=entry;
-   }
-   return cache.promise.then(data=>({...data,items:data.items.filter(item=>item.createdAt>=from)}));
-  },
+  catalog,
+  label,
+  async item(id){id=orderId(id);const data=await catalog();return data.items.find(item=>String(item.id)===id)||(await labelMetadata(id)).item;},
   async start(ids,owner,{automatic=false}={}){
    if(active)throw Object.assign(Error('Уже готовится партия этикеток. Дождитесь её завершения.'),{status:409});
    if(!Array.isArray(ids)||!ids.length||ids.length>100||ids.some(id=>!/^\d{1,20}$/.test(String(id))))throw Object.assign(Error('Выберите от 1 до 100 заявок'),{status:400});

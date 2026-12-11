@@ -21,11 +21,12 @@ async function readJson(req, limit) {
   catch { throw new Error('Некорректный JSON'); }
 }
 
-export function createApp({sync, auth, webhookSecret, amocrm, printAgentHash = '', labelHosts = [], printDevices, browserControl, browserPrinting,browserDispatch, installerFile=new URL('./data/private/SnowbrickSetup.exe',import.meta.url)}) {
+export function createApp({sync, auth, webhookSecret, amocrm, printAgentHash = '', labelHosts = [], printDevices, browserControl, browserPrinting,browserDispatch, printingMode='browser', installerFile=new URL('./data/private/SnowbrickSetup.exe',import.meta.url)}) {
   const catalogs=new Map(),browserBatches=new Map();let preparingBrowser=false;
   const presence=createBrowserPresence({sessionActive:key=>auth.sessionActive?auth.sessionActive(key):true});
   const autoPresence=createBrowserPresence({sessionActive:key=>auth.sessionActive?auth.sessionActive(key):true});
-  const printHistory=()=>{const value=printDevices.history();return {...value,uncertain:{...value.uncertain,...browserDispatch?.history().uncertain}};};
+  const deliveryModule=id=>{const parts=String(browserControl.snapshot(id).moduleVersion||'').split('.').map(Number);return parts[0]>2||parts[0]===2&&parts[1]>=8;};
+  const printHistory=()=>{const value=printDevices.history?.()||{printed:{},uncertain:{},events:[]};return {...value,uncertain:{...value.uncertain,...browserDispatch?.history().uncertain}};};
   const sessionId=req=>auth.sessionId?auth.sessionId(req):createHash('sha256').update(req.headers.cookie||'').digest('hex');
   const server = http.createServer(async (req, res) => {
     const json = (status, value) => { res.writeHead(status, {'Content-Type': 'application/json; charset=utf-8'}); res.end(JSON.stringify(value)); };
@@ -36,6 +37,11 @@ export function createApp({sync, auth, webhookSecret, amocrm, printAgentHash = '
     try {
       const path = new URL(req.url, 'http://localhost').pathname;
       async function sendLabel(id,prepare=false) {
+          if(browserPrinting?.label){
+            const result=await browserPrinting.label(id);
+            if(prepare)return {item:result.item,content:result.content};
+            res.writeHead(200,{'Content-Type':'application/pdf','Content-Disposition':'attachment; filename="label-'+id+'.pdf"'});return res.end(result.content);
+          }
           const result = await amocrm.printLabel(id);
           if (!result.url) return json(409,{error:'В заявке нет ссылки на PDF этикетки. Заполните поле этикетки в amoCRM и обновите карточки.'});
           const url = new URL(result.url);
@@ -88,13 +94,14 @@ export function createApp({sync, auth, webhookSecret, amocrm, printAgentHash = '
           return json(200,await printDevices.markOwnerPrinted((await readJson(req,1024)).id));
         }
         if (printDevices && path==='/api/print-agent/history') {
-          if (req.method==='GET') return json(200,printDevices.history());
+          if (req.method==='GET') return json(200,printHistory());
           if (req.method==='POST') return json(200,await printDevices.record((await readJson(req,100000)).entries,owner));
           return json(405,{error:'Недопустимое действие'});
         }
         if (printDevices && req.method === 'POST' && ['/api/print-agent/claim', '/api/print-agent/complete'].includes(path)) {
           const body = await readJson(req, 1024);
           if(path.endsWith('/claim')&&browserControl&&!presence.allows(owner+':'+req.headers['x-print-client']))return json(423,{error:'Печать приостановлена: откройте личный кабинет на этом компьютере.'});
+          if(path.endsWith('/claim')&&browserDispatch?.history().uncertain[String(body.id)])return json(200,{claimed:false});
           return json(200, path.endsWith('/claim') ? await printDevices.claim(body.id, owner) : await printDevices.complete(body.id, owner));
         }
         if (req.method !== 'GET') return json(405, {error: 'Требуется GET'});
@@ -107,7 +114,7 @@ export function createApp({sync, auth, webhookSecret, amocrm, printAgentHash = '
           return json(200,data);
         }
         const itemId = path.match(/^\/api\/print-agent\/item\/(\d+)$/)?.[1];
-        if (itemId) return json(200, (await amocrm.printLabel(itemId)).item);
+        if (itemId) return json(200, browserPrinting?.item?await browserPrinting.item(itemId):(await amocrm.printLabel(itemId)).item);
         const labelId = path.match(/^\/api\/print-agent\/label\/(\d+)$/)?.[1];
         if (labelId) {
           return sendLabel(labelId);
@@ -144,12 +151,13 @@ export function createApp({sync, auth, webhookSecret, amocrm, printAgentHash = '
         return redirect('/login');
       }
       if(browserControl&&path.startsWith('/api/browser/presence/')&&req.method==='POST'){
-        if(browserPrinting)return json(409,{error:'Печать перенесена в браузер. Обновите страницу сайта; модуль Windows не требуется.'});
+        if(browserPrinting&&printingMode!=='module')return json(409,{error:'Печать перенесена в браузер. Обновите страницу сайта; модуль Windows не требуется.'});
         const body=await readJson(req,2048),key=sessionId(req);
         if(path.endsWith('/acquire')||path.endsWith('/resume')){
           if(!/^[a-f0-9]{32}$/.test(body.localClient||''))return json(409,{error:'Подключите модуль на этом компьютере'});
           const local=browserControl.list().find(v=>v.online&&v.id.endsWith(':'+body.localClient));
           if(!local)return json(409,{error:'Модуль этого компьютера не на связи. Обновите и запустите его.'});
+          if(printingMode==='module'&&!deliveryModule(local.id))return json(409,{error:'Обновите модуль до версии 2.8 по ссылке сверху: она поддерживает два принтера по доставкам.'});
           return json(200,path.endsWith('/resume')?presence.resume(key,body.client,local.id):presence.acquire(key,body.client,local.id));
         }
         if(path.endsWith('/renew'))return json(200,presence.renew(key,body.client,body.lease));
@@ -181,14 +189,16 @@ export function createApp({sync, auth, webhookSecret, amocrm, printAgentHash = '
       }
       if (req.method==='GET' && path==='/api/printing/history' && printDevices) {
         if (!auth.enabled || !session) return json(403,{error:'Войдите на сайт'});
-        return json(200,printDevices.history());
+        return json(200,printHistory());
       }
       if (req.method === 'GET' && path === '/api/auth/session') return json(200, {enabled: auth.enabled, username: session?.username});
       if (browserControl && path.startsWith('/api/browser/')) {
         if (!auth.enabled || !session) return json(403,{error:'Войдите на сайт'});
+        if(path==='/api/browser/config'&&req.method==='GET')return json(200,{printingMode,pollSeconds:300,cacheScope:createHash('sha256').update(String(auth.origin)+':'+session.username).digest('hex')});
         if(path==='/api/browser/silent-launcher'&&req.method==='GET'){const script=await readFile(new URL('./ops/start-silent-browser.cmd',import.meta.url));res.writeHead(200,{'Content-Type':'application/octet-stream','Content-Disposition':'attachment; filename="Snowbrick-AutoPrint.cmd"'});return res.end(script);}
         if(browserDispatch&&req.method==='POST'&&path.startsWith('/api/browser/auto/')){
           const body=await readJson(req,2048),key=sessionId(req);
+          if(printingMode==='module'&&!path.endsWith('/finish')&&!path.endsWith('/release'))return json(409,{error:'Автопечать работает через модуль Windows. Обновите страницу кабинета.'});
           if(path.endsWith('/acquire'))return json(200,autoPresence.acquire(key,body.client,'silent:'+body.client));
           if(path.endsWith('/resume'))return json(200,autoPresence.resume(key,body.client,'silent:'+body.client));
           if(path.endsWith('/renew'))return json(200,autoPresence.renew(key,body.client,body.lease));
@@ -202,7 +212,7 @@ export function createApp({sync, auth, webhookSecret, amocrm, printAgentHash = '
           }
           return json(404,{error:'Неизвестное действие автопечати'});
         }
-        if(browserPrinting&&path==='/api/browser/print-jobs'&&req.method==='POST'){const body=await readJson(req,10000);return json(202,await browserPrinting.start(body.ids,session.username,{automatic:body.automatic===true}));}
+        if(browserPrinting&&path==='/api/browser/print-jobs'&&req.method==='POST'){const body=await readJson(req,10000);if(printingMode==='module'&&body.automatic===true)return json(409,{error:'Автопечать работает через модуль Windows'});return json(202,await browserPrinting.start(body.ids,session.username,{automatic:body.automatic===true}));}
         const pagePath=path.match(/^\/api\/browser\/print-jobs\/([a-f0-9]{48})\/page\/(\d+)$/);
         if(browserPrinting&&pagePath&&req.method==='GET'){const png=await browserPrinting.page(pagePath[1],session.username,Number(pagePath[2]));res.writeHead(200,{'Content-Type':'image/png'});return res.end(png);}
         const jobPath=path.match(/^\/api\/browser\/print-jobs\/([a-f0-9]{48})(?:\/(pdf|confirm|manifest|print|print-css))?$/);
@@ -238,9 +248,9 @@ export function createApp({sync, auth, webhookSecret, amocrm, printAgentHash = '
         if (req.method==='GET' && path==='/api/browser/catalog') {
           const from=Number(new URL(req.url,'http://localhost').searchParams.get('from'));
           if(!Number.isSafeInteger(from)||from<0||from>253402289999)return json(400,{error:'Некорректная дата'});
-          if(browserPrinting){const data=await browserPrinting.catalog(from);await printDevices.markShipped?.(data.items);const state=printHistory();return json(200,{items:webCatalog(data.items,state),journal:state.events,stale:!!data.stale,at:Date.now()});}
+          if(browserPrinting){const data=await browserPrinting.catalog(from);await printDevices.markShipped?.(data.items);const state=printHistory();return json(200,{items:webCatalog(data.items,state),journal:state.events,stale:!!data.stale,printingMode,pollSeconds:300,at:Date.now()});}
           let cached=catalogs.get(from);
-          if(!cached || Date.now()-cached.at>=180000) {
+          if(!cached || Date.now()-cached.at>=300000) {
             if(catalogs.size>=8)catalogs.delete(catalogs.keys().next().value);
             cached={at:Date.now(),promise:amocrm.printCandidates(from,false,{details:true})};catalogs.set(from,cached);
             cached.promise.catch(()=>catalogs.delete(from));
@@ -252,6 +262,7 @@ export function createApp({sync, auth, webhookSecret, amocrm, printAgentHash = '
         if (req.method==='GET' && path==='/api/browser/snapshot') return json(200,browserControl.snapshot(new URL(req.url,'http://localhost').searchParams.get('device')));
         if (req.method==='POST' && path==='/api/browser/command'){
           const body=await readJson(req,100000);
+          if(printingMode==='module'&&body.action==='settings'&&(!deliveryModule(body.device)||body.args?.routes?.mode!=='delivery'))return json(409,{error:'Обновите модуль до 2.8 и страницу кабинета для выбора принтеров по доставке.'});
           if(['plan','print','auto'].includes(body.action)&&!presence.allowsPage(sessionId(req),req.headers['x-print-page'],req.headers['x-print-lease'],body.device))return json(423,{error:'Печать доступна только из активного кабинета на этом компьютере'});
           return json(200,await browserControl.enqueue(body));
         }

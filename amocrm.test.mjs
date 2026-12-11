@@ -1,10 +1,11 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {mkdtemp, readFile, rm, stat} from 'node:fs/promises';
+import {mkdtemp, readFile, rm, stat, readdir} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {pathToFileURL} from 'node:url';
 import {once} from 'node:events';
+import {createHash} from 'node:crypto';
 import {createAmoCrm, callbackPath} from './amocrm.mjs';
 import {createApp} from './http-app.mjs';
 import {createAuth, hashPassword} from './auth.mjs';
@@ -113,12 +114,35 @@ test('printing reads every page in the selected pipeline and extracts only requi
     assert.equal(url.searchParams.get('filter[created_at][from]'), '123');
   }
   assert.equal(data.items[0].labelHost, 'files.crmkit.ru');
+  assert.equal(data.items[0].labelRevision,createHash('sha256').update('https://files.crmkit.ru/private.pdf').digest('hex'));
   assert.equal(data.items[0].hasLabel, true);
   assert.equal(data.items[0].packageWeight,'4.52 кг');
   assert.equal(data.items[0].orderNumber, '001048');
   assert.equal(data.items[0].trackingNumber,'001-889-772');
   assert.equal(data.items[1].orderNumber, '1047');
   assert.doesNotMatch(JSON.stringify(data.items), /private.pdf/);
+});
+
+test('CRM imports privately archive immutable raw order, contact and company snapshots without extra requests',async t=>{
+ let version=1,requests=0;
+ const {service,file}=await fixture(t,{fetcher:async url=>{
+  requests++;
+  if(url.endsWith('/oauth2/access_token'))return Response.json({access_token:'access',refresh_token:'refresh',expires_in:3600});
+  if(url.includes('/pipelines/'))return Response.json({_embedded:{statuses:[]}});
+  if(url.includes('/contacts?'))return Response.json({_embedded:{contacts:[{id:7,name:'Private contact',custom_fields_values:[{field_name:'EMAIL',values:[{value:'private@example.test'}]}]}]}});
+  if(url.includes('/companies?'))return Response.json({_embedded:{companies:[{id:8,name:'Private company',extraField:'retained'}]}});
+  return Response.json({_embedded:{leads:[{id:10,created_at:1,pipeline_id:8604134,name:'Private lead',custom_fields_values:[{field_name:'PRODUCTS',values:[{value:'(A)'}]},{field_name:'Этикетка ШК СДЭК',values:[{value:'https://files.crmkit.ru/private.pdf'}]}],cabinetSnapshot:{allFields:['remain',version]},unrecognizedField:{value:version},_embedded:{contacts:[{id:7}],companies:[{id:8}]}}]}});
+ }});
+ await service.configure(credentials);await service.callback(params(service.start('owner')),'owner');
+ const first=await service.printCandidates(0,false,{details:true});assert.equal(requests,5);assert.doesNotMatch(JSON.stringify(first),/private\.pdf|cabinetSnapshot/);
+ version=2;await service.printCandidates(0,false,{details:true});assert.equal(requests,8);
+ const dir=new URL('./amocrm-snapshots/leads/10/',file),versions=await readdir(dir);assert.equal(versions.length,2);
+ const raw=await Promise.all(versions.map(name=>readFile(new URL(name,dir),'utf8').then(JSON.parse)));
+ assert.deepEqual(raw.map(v=>v.unrecognizedField.value).sort(),[1,2]);assert.ok(raw.every(v=>v.cabinetSnapshot.allFields[0]==='remain'));
+ assert.ok(raw.every(v=>v.custom_fields_values.some(f=>f.values.some(v=>v.value==='https://files.crmkit.ru/private.pdf'))));
+ const contactDir=new URL('./amocrm-snapshots/contacts/7/',file),companyDir=new URL('./amocrm-snapshots/companies/8/',file);
+ assert.equal((await readdir(contactDir)).length,1);assert.equal((await readdir(companyDir)).length,1);
+ if(process.platform!=='win32')assert.equal((await stat(new URL(versions[0],dir))).mode&0o777,0o600);
 });
 
 test('HTTP protects setup and credentials, enforces Origin and clears callback query', async t => {

@@ -1,4 +1,5 @@
 import io
+import json
 from pathlib import Path
 import tempfile
 import unittest
@@ -72,6 +73,44 @@ class ArchiveTests(unittest.TestCase):
             first=save_pdf(root,item,pdf()); second=save_pdf(root,item,pdf(80))
             self.assertNotEqual(first,second); self.assertTrue(first.exists())
             with self.assertRaises(ValueError): save_pdf(root,{'id':'../outside','deliveryService':'cdek'},pdf())
+
+    def test_known_revision_fetches_legacy_pdf_once_and_then_reuses_verified_mapping(self):
+        with tempfile.TemporaryDirectory() as root:
+            item={'id':1,'deliveryService':'cdek'}; content=pdf(); legacy=save_pdf(root,item,content)
+            item['labelRevision']='a'*64; calls=[]
+            self.assertEqual(load_pdf(root,item,lambda path:calls.append(path) or content),content)
+            self.assertEqual(calls,['label/1']);self.assertTrue(legacy.exists())
+            self.assertEqual(load_pdf(root,item,lambda _:self.fail('Revision already verified')),content)
+            index=json.loads((Path(root)/'СДЭК/1-sources.json').read_text())
+            self.assertIn('a'*64,index['revisions'])
+            self.assertNotIn('http',json.dumps(index))
+
+    def test_changed_revision_downloads_new_bytes_but_keeps_both_original_versions(self):
+        with tempfile.TemporaryDirectory() as root:
+            item={'id':1,'deliveryService':'yandex','labelRevision':'a'*64}; old=pdf(); first=save_pdf(root,item,old)
+            changed={**item,'labelRevision':'b'*64}; content=pdf(90); calls=[]
+            self.assertEqual(load_pdf(root,changed,lambda path:calls.append(path) or content),content)
+            self.assertEqual(calls,['label/1']);self.assertEqual(first.read_bytes(),old)
+            self.assertEqual(load_pdf(root,item,lambda _:self.fail('Old version preserved')),old)
+            self.assertEqual(load_pdf(root,changed,lambda _:self.fail('New version preserved')),content)
+            self.assertEqual(len(list((Path(root)/'Яндекс').glob('*.pdf'))),2)
+
+    def test_archive_refreshes_changed_source_and_repairs_damaged_revision_metadata(self):
+        with tempfile.TemporaryDirectory() as root:
+            item={'id':1,'hasLabel':True,'deliveryService':'cdek','labelRevision':'a'*64}; save_pdf(root,item,pdf())
+            changed={**item,'labelRevision':'b'*64}; calls=[]
+            result=archive_labels(root,[changed],lambda path:calls.append(path) or pdf(90))
+            self.assertEqual(result['saved'],1);self.assertEqual(calls,['label/1'])
+            self.assertEqual(archive_labels(root,[changed],lambda _:self.fail('Already current'))['existing'],1)
+            (Path(root)/'СДЭК/1-sources.json').write_text('broken')
+            self.assertEqual(load_pdf(root,changed,lambda _:pdf(90)),pdf(90))
+            self.assertEqual(load_pdf(root,changed,lambda _:self.fail('Repaired source mapping')),pdf(90))
+
+    def test_invalid_source_revision_is_rejected_before_download(self):
+        with tempfile.TemporaryDirectory() as root:
+            item={'id':1,'deliveryService':'cdek','labelRevision':'../outside'}
+            with self.assertRaises(ValueError):load_pdf(root,item,lambda _:self.fail('Invalid source revision'))
+            with self.assertRaises(ValueError):save_pdf(root,item,pdf())
 
     def test_network_failure_keeps_archive_and_stops_requests_until_next_pass(self):
         with tempfile.TemporaryDirectory() as root:

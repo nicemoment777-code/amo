@@ -15,6 +15,8 @@ def primary_printer(item, printer):
     return printer.strip()
 
 def normalize_routes(config):
+    if isinstance(config,dict) and config.get('mode')=='delivery':
+        return normalize_delivery_routes(config)
     result=_normalize_article_routes(config)
     if isinstance(config,dict) and 'deliveryPrinters' in config:
         values=config['deliveryPrinters']
@@ -22,6 +24,31 @@ def normalize_routes(config):
             raise PrinterRoutingError('Некорректные принтеры доставок')
         result['deliveryPrinters']={key:(list(dict.fromkeys(p.strip() for p in value)) if isinstance(value,list) else value.strip()) for key,value in values.items()}
     return result
+
+
+def normalize_delivery_routes(config):
+    """Две строки по доставкам: ни артикулов, ни выбора запасного принтера."""
+    slots=config.get('slots')
+    if not isinstance(slots,list) or len(slots)>2:
+        raise PrinterRoutingError('Укажите не более двух принтеров доставок')
+    normalized=[]; delivery={}
+    for slot in slots:
+        if not isinstance(slot,dict): raise PrinterRoutingError('Некорректная строка принтера')
+        printer=slot.get('printer',''); services=slot.get('services',[])
+        if not isinstance(printer,str) or len(printer)>256 or not isinstance(services,list) or any(service not in ('yandex','cdek') for service in services):
+            raise PrinterRoutingError('Выберите принтер и службу доставки')
+        printer=printer.strip(); services=list(dict.fromkeys(services))
+        if services and not printer: raise PrinterRoutingError('Для выбранной доставки укажите принтер')
+        for service in services:
+            if service in delivery and delivery[service]!=printer:
+                raise PrinterRoutingError('Для каждой доставки выберите один принтер')
+            delivery[service]=printer
+        normalized.append({'printer':printer,'services':services})
+    while len(normalized)<2: normalized.append({'printer':'','services':[]})
+    supplied=config.get('deliveryPrinters')
+    if supplied is not None and supplied!=delivery:
+        raise PrinterRoutingError('Принтеры доставок не совпадают с выбранными строками')
+    return {'enabled':True,'mode':'delivery','routes':[],'slots':normalized,'deliveryPrinters':delivery}
 
 
 def _normalize_article_routes(config):
@@ -71,6 +98,11 @@ def choose_printer(item, config, default):
     config=normalize_routes(config)
     service=item.get('deliveryService')
     delivery=config.get('deliveryPrinters',{})
+    if config.get('mode')=='delivery':
+        group_key(item)
+        if service not in delivery:
+            raise PrinterRoutingError('Для этой доставки не выбран принтер на главной странице')
+        return delivery[service]
     if service in delivery:
         if not delivery[service]:
             raise PrinterRoutingError('Для доставки не назначен принтер. Проверьте настройки.')

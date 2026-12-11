@@ -1,5 +1,5 @@
 // One shared queue for all Windows clients, browser downloads and batch preparation.
-export function createRequestSpacing({interval=5000,now=Date.now,wait=ms=>new Promise(r=>setTimeout(r,ms))}={}) {
+export function createRequestSpacing({interval=10000,now=Date.now,wait=ms=>new Promise(r=>setTimeout(r,ms))}={}) {
   let tail=Promise.resolve(),next=0;
   return work=>{
     const result=tail.then(async()=>{

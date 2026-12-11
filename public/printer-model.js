@@ -73,3 +73,39 @@ export const orderColors = item => {
   const colors=skuColors(item.skus);
   return item.confirmed || colors[0].startsWith('linear-gradient(') ? colors : ['#ff666d','#131936'];
 };
+
+export function deliveryPrinterSettings(rows) {
+  const slots=Array.from({length:2},(_,index)=>({printer:String(rows[index]?.printer||'').trim(),services:[...new Set(rows[index]?.services||[])].filter(value=>['yandex','cdek'].includes(value))}));
+  const deliveryPrinters={};
+  for(const row of slots){
+    if(row.services.length&&!row.printer)throw Error('Сначала выберите принтер для отмеченной доставки.');
+    for(const service of row.services){
+      if(deliveryPrinters[service]&&deliveryPrinters[service]!==row.printer)throw Error('Для одной доставки выберите только один принтер.');
+      deliveryPrinters[service]=row.printer;
+    }
+  }
+  return {printer:slots.find(row=>row.printer)?.printer||'',routes:{enabled:true,mode:'delivery',routes:[],slots,deliveryPrinters}};
+}
+
+export function deliveryPrinterSlots(snapshot) {
+  if(snapshot?.routes?.mode==='delivery')return Array.from({length:2},(_,index)=>({printer:snapshot.routes.slots?.[index]?.printer||'',services:[...(snapshot.routes.slots?.[index]?.services||[])]}));
+  const printers=snapshot?.printers||[],printer=printers.includes(snapshot?.printer)?snapshot.printer:'';
+  return [{printer,services:printer?['yandex','cdek']:[]},{printer:'',services:[]}];
+}
+
+export function mergeModuleHistory(catalog,localItems=[],history={printed:{},uncertain:{}}) {
+  const local=new Map(localItems.map(item=>[String(item.id),item]));
+  return catalog.map(fresh=>{
+    const item={...fresh,reasons:[...(fresh.reasons||[])]},cached=local.get(String(item.id));
+    const acknowledged=history.printed?.[String(item.id)],pending=history.uncertain?.[String(item.id)];
+    if(cached&&!fresh.confirmed&&!fresh.browserDispatched){
+      const sameData=JSON.stringify(cached.skus)===JSON.stringify(fresh.skus)&&cached.hasLabel===fresh.hasLabel;
+      if(sameData){item.printError=!!(item.printError||cached.printError);item.reasons=[...new Set([...item.reasons,...(cached.reasons||[])])];}
+      if(cached.statusText==='Печать не подтверждена'){item.reserved=true;item.printError=true;item.statusText=cached.statusText;}
+      else if(cached.confirmed)item.confirmed=true;
+    }
+    if(acknowledged){item.confirmed=true;item.reserved=false;item.printError=false;item.statusText=acknowledged.status==='owner-marked'?'Отмечено владельцем как напечатанное':'Напечатано';}
+    else if(pending){item.reserved=true;item.printError=true;if(pending.status==='browser-dispatched'){item.browserDispatched=true;item.printError=false;item.statusText='Передано браузеру';}else item.statusText='Печать не подтверждена';}
+    return item;
+  });
+}

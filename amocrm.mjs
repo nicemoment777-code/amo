@@ -1,4 +1,4 @@
-import {readFile, writeFile, rename, chmod} from 'node:fs/promises';
+import {readFile, writeFile, rename, chmod, mkdir, unlink} from 'node:fs/promises';
 import {randomBytes, createHash} from 'node:crypto';
 import {orderComposition} from './order-composition.mjs';
 import {deliveryInfo} from './delivery-service.mjs';
@@ -9,12 +9,37 @@ const account = 'snegostroy.amocrm.ru';
 const fingerprint = value => createHash('sha256').update(value || '').digest('hex');
 
 // Secrets never leave this service. All writes are serialized, including token rotation.
-export async function createAmoCrm(file, origin, {fetcher = fetch, now = Date.now} = {}) {
+export async function createAmoCrm(file, origin, {fetcher = fetch, now = Date.now, snapshotFolder = new URL('./amocrm-snapshots/',file)} = {}) {
   let stored = {};
   try { stored = JSON.parse(await readFile(file, 'utf8')); await chmod(file, 0o600); }
   catch (error) { if (error.code !== 'ENOENT') throw new Error('Не удалось прочитать настройки amoCRM'); }
   const redirectUri = origin ? origin + callbackPath : null;
   const pending = new Map();
+  const snapshots = new Map();
+  function remember(kind,entities) {
+    if(!snapshotFolder)return;
+    for(const entity of entities){
+      if(!Number.isSafeInteger(entity?.id)||entity.id<0)continue;
+      const content=JSON.stringify(entity),name=kind+'/'+entity.id+'/'+fingerprint(content)+'.json';
+      snapshots.set(name,content);
+    }
+  }
+  async function saveSnapshots() {
+    if(!snapshots.size)return;
+    // Immutable, private versions preserve every field without expanding the public catalog.
+    const batch=[...snapshots];
+    try{
+      for(let start=0;start<batch.length;start+=20)await Promise.all(batch.slice(start,start+20).map(async([name,content])=>{
+        const target=new URL(name,snapshotFolder);await mkdir(new URL('./',target),{recursive:true,mode:0o700});
+        let existing;try{existing=await readFile(target,'utf8');}catch(error){if(error.code!=='ENOENT')throw error;}
+        if(existing!==content){
+          const temp=new URL(target.toString()+'.'+randomBytes(8).toString('hex')+'.tmp');
+          try{await writeFile(temp,content,{flag:'wx',mode:0o600});await rename(temp,target);}finally{await unlink(temp).catch(error=>{if(error.code!=='ENOENT')throw error;});}
+        }
+        if(snapshots.get(name)===content)snapshots.delete(name);
+      }));
+    }catch{throw new Error('Не удалось сохранить снимки заявок amoCRM');}
+  }
   let retryAfter = 0;
   let tail = Promise.resolve();
   const serial = work => { const result = tail.then(work); tail = result.catch(() => {}); return result; };
@@ -70,7 +95,7 @@ export async function createAmoCrm(file, origin, {fetcher = fetch, now = Date.no
   let shippedStatuses = new Set(), feedbackStatuses = new Set(), statusesAt = -Infinity, statusNames=new Map();
   const pickupCache=new Map();
   async function loadStatuses() {
-    if (now()-statusesAt<180000) return;
+    if (now()-statusesAt<300000) return;
     const pipeline=await get("/api/v4/leads/pipelines/8604134");
     statusNames=new Map((pipeline._embedded?.statuses||[]).map(v=>[v.id,v.name]));
     shippedStatuses=new Set((pipeline._embedded?.statuses||[]).filter(v=>['заказ отправлен','принято в сдэк','принят в сдэк','в пункте выдачи'].includes(v.name?.trim().toLowerCase().replace(/\s+/g,' '))).map(v=>v.id));
@@ -89,7 +114,7 @@ export async function createAmoCrm(file, origin, {fetcher = fetch, now = Date.no
     const orderNumber = orderValue('ORDERID') ?? orderValue('Номер заказа');
     const trackingNumber = orderValue('delivery track number') ?? orderValue('delivery_track_number') ?? orderValue('tracking number') ?? orderValue('Трек-номер') ?? orderValue('Номер трекинга') ?? orderValue(deliveryService==='cdek'?'Номер накладной СДЭК':'Номер заказа Яндекс') ?? orderValue(deliveryService==='cdek'?'CDEK_NUMBER':'YANDEX_ORDER_ID') ?? orderValue('Номер накладной');
     const stageName=statusNames.get(lead.status_id)||'',stage=deliveryStage(stageName);
-    return {id: lead.id, shipped: shippedStatuses.has(lead.status_id)||!!stage, statusId:lead.status_id, stageName, deliveryStage:stage, orderNumber: orderNumber == null ? null : String(orderNumber).trim(), trackingNumber: trackingNumber == null ? null : String(trackingNumber).trim(), deliveryService, createdAt: lead.created_at, pipelineId: lead.pipeline_id, packageWeight: packageWeight(lead), composition, articleSource, hasLabel: Boolean(labelHost), labelHost};
+    return {id: lead.id, shipped: shippedStatuses.has(lead.status_id)||!!stage, statusId:lead.status_id, stageName, deliveryStage:stage, orderNumber: orderNumber == null ? null : String(orderNumber).trim(), trackingNumber: trackingNumber == null ? null : String(trackingNumber).trim(), deliveryService, createdAt: lead.created_at, pipelineId: lead.pipeline_id, packageWeight: packageWeight(lead), composition, articleSource, hasLabel: Boolean(labelHost), labelHost, labelRevision:labelHost?fingerprint(label):null};
   }
   function searchable(entity) {
     const values=[entity.name,entity.first_name,entity.last_name,entity.id,entity.price,entity.created_at,entity.updated_at,entity.responsible_user_id,entity.status_id,entity.pipeline_id];
@@ -105,11 +130,11 @@ export async function createAmoCrm(file, origin, {fetcher = fetch, now = Date.no
     const companies=new Map(),companyIds=[...new Set(leads.flatMap(v=>(v._embedded?.companies||[]).map(c=>c.id)))];
     for(let start=0;start<ids.length;start+=50){
       const query=new URLSearchParams({limit:'250'});ids.slice(start,start+50).forEach((id,i)=>query.set(`filter[id][${i}]`,String(id)));
-      const data=await get('/api/v4/contacts?'+query);for(const contact of data._embedded?.contacts||[])contacts.set(contact.id,searchable(contact));
+      const data=await get('/api/v4/contacts?'+query);remember('contacts',data._embedded?.contacts||[]);for(const contact of data._embedded?.contacts||[])contacts.set(contact.id,searchable(contact));
     }
     for(let start=0;start<companyIds.length;start+=50){
       const query=new URLSearchParams({limit:'250'});companyIds.slice(start,start+50).forEach((id,i)=>query.set(`filter[id][${i}]`,String(id)));
-      const data=await get('/api/v4/companies?'+query);for(const company of data._embedded?.companies||[])companies.set(company.id,searchable(company));
+      const data=await get('/api/v4/companies?'+query);remember('companies',data._embedded?.companies||[]);for(const company of data._embedded?.companies||[])companies.set(company.id,searchable(company));
     }
     for(let i=0;i<items.length;i++){
       const item=items[i],lead=leads[i];
@@ -149,6 +174,7 @@ export async function createAmoCrm(file, origin, {fetcher = fetch, now = Date.no
       throw new Error('Слишком много заявок для отчёта. Уменьшите период.');
     }),
     printCandidates: (from, sample = false, {details=false}={}) => serial(async () => {
+      try {
       await loadStatuses();
       const items = [],allLeads=[]; const names = new Set();
       for (let page = 1; page <= 40; page++) {
@@ -157,6 +183,7 @@ export async function createAmoCrm(file, origin, {fetcher = fetch, now = Date.no
         if(details)query.set('with','contacts');
         const data = await get('/api/v4/leads?' + query);
         const leads = data._embedded?.leads || [];
+        remember('leads',leads);
         for (const lead of leads) {
           if(feedbackStatuses.has(lead.status_id))continue;
           for (const field of lead.custom_fields_values || []) names.add(field.field_name);
@@ -166,13 +193,17 @@ export async function createAmoCrm(file, origin, {fetcher = fetch, now = Date.no
         if (sample || !data._links?.next) {if(details)await enrich(items,allLeads);return {items, fieldNames: [...names].filter(Boolean)};}
       }
       throw new Error('Слишком много заявок. Проверка остановлена без пропуска страниц.');
+      } finally { await saveSnapshots(); }
     }),
     printLabel: id => serial(async () => {
+      try {
       await loadStatuses();
       const lead = await get('/api/v4/leads/' + id);
       if (lead.pipeline_id !== 8604134) throw new Error('Заявка находится в другой воронке');
+      remember('leads',[lead]);
       if(feedbackStatuses.has(lead.status_id))throw Object.assign(new Error('Заявки этапа «Форма обратной связи» исключены из приложения и печати.'),{status:409});
       return {item: printItem(lead), url: deliveryInfo(lead).label};
+      } finally { await saveSnapshots(); }
     }),
     status: () => ({account, redirectUri, configured: Boolean(stored.clientId && stored.clientSecret), connected: Boolean(stored.refreshToken), expiresAt: stored.expiresAt || null}),
     configure: body => serial(async () => {

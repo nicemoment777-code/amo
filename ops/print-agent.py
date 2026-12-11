@@ -14,7 +14,7 @@ from urllib.request import Request, build_opener, HTTPRedirectHandler, ProxyHand
 from urllib.error import HTTPError
 from contextlib import contextmanager
 from print_order import group_key, grouped_print_order
-from printer_routing import primary_printer
+from printer_routing import primary_printer, choose_printer, load_routes
 from auto_print import auto_print_enabled, auto_print_scope
 from pdf_archive import archive_directory, load_pdf
 from print_journal import append_entry
@@ -113,7 +113,8 @@ def sync_history():
 
 
 def select_printer(item):
-    return primary_printer(item,PRINTER)
+    config=load_routes(DATA)
+    return choose_printer(item,config,PRINTER) if config.get('mode')=='delivery' else primary_printer(item,PRINTER)
 
 def print_label(image, details, printer=None):
     browser_permission(details.get('browserLease'))

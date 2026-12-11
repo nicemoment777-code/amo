@@ -13,7 +13,10 @@ def error_reasons(item, state, routing, default_printer, last_run=None, receipts
     if key in state.get('preparationErrors', {}):
         reasons.append(state['preparationErrors'][key]['message'])
     if key in state.get('uncertain', {}):
-        reasons.append('Предыдущая отправка на печать осталась без подтверждения. Проверьте отпечаток и очередь Windows. Автоматического повтора не будет.')
+        if state['uncertain'][key].get('status') in ('browser-submitting','browser-dispatched'):
+            reasons.append('Этикетка передавалась через браузер, но подтверждения драйвера нет. Проверьте отпечаток и очередь Windows. Автоматического повтора не будет.')
+        else:
+            reasons.append('Предыдущая отправка на печать осталась без подтверждения. Проверьте отпечаток и очередь Windows. Автоматического повтора не будет.')
     elif state.get('printed', {}).get(key, {}).get('status') == 'reserved-on-server':
         reasons.append('Заявка зарезервирована на сервере, но подтверждения печати на этом компьютере нет. Проверьте другое устройство печати и очередь Windows.')
     skus = sku_set(item)

@@ -9,11 +9,12 @@ import time
 import traceback
 from pathlib import Path
 from server_history import merge_history
-from orders_model import read_json, sku_set, sku_color, print_status, receipt_statuses
+from orders_model import read_json, catalog_for_view, sku_set, sku_color, print_status, receipt_statuses
 from order_diagnostics import error_reasons
 from auto_print import auto_print_enabled, print_interval, PRINT_INTERVALS
 from print_journal import read_entries
 from print_order import group_key
+from printer_routing import normalize_routes
 
 
 class BrowserBridge:
@@ -45,12 +46,12 @@ class BrowserBridge:
 
     def snapshot(self):
         app=self.app; worker=self.worker
-        local=self.ui(lambda:{'items':list(app.catalog),'printers':list(app.printer_names),
+        local=self.ui(lambda:{'items':list(catalog_for_view(app.catalog,getattr(app,'catalog_scope',{}))),'printers':list(app.printer_names),
             'printer':app.printer.get(),'startup':app.startup.get(),'historyStart':app.history_start.get(),
             'connection':app.connection.get(),'archive':app.archive_status.get(),'busy':app.busy or (worker.DATA/'browser-result-outbox.json').exists(),
             'articles':list(app.known_skus())})
         state=merge_history(worker.DATA,read_json(worker.DATA/'state.json',{})); receipts=receipt_statuses(worker.DATA)
-        routes={'enabled':False,'routes':[]}
+        routes=normalize_routes(app.routes) if getattr(app,'routes',{}).get('mode')=='delivery' else {'enabled':False,'routes':[]}
         last=read_json(worker.DATA/'last-run.json',{})
         items=[]
         for item in local.pop('items'):
@@ -62,7 +63,7 @@ class BrowserBridge:
                 'printError':blocked or str(item['id']) in state.get('preparationErrors',{}) or any(str(e.get('id'))==str(item['id']) for e in last.get('errors',[])),
                 'reasons':error_reasons(item,state,routes,local['printer'],last,receipts,local['printers'])})
         return {**local,'items':items,'routes':routes,'autoPrint':auto_print_enabled(worker.DATA),'printInterval':print_interval(worker.DATA),
-                'journal':read_entries(worker.DATA),'at':int(time.time()),'version':1,
+                'journal':read_entries(worker.DATA),'at':int(time.time()),'version':1,'moduleVersion':'2.8.0',
                 'standalone':'--panel-only' not in sys.argv,'loopActive':bool(app.thread and app.thread.is_alive())}
 
     def plan(self, args):
@@ -131,7 +132,7 @@ class BrowserBridge:
                     value=args['from']
                     if not isinstance(value,(float,int)) or not 0<=value<=253402289999: raise ValueError('Некорректная дата')
                     self.view_from=int(value)
-                self.ui(self.app.reload)
+                self.ui(lambda:self.app.reload(force=True))
             return {'message':'Обновление карточек запрошено'}
         if action=='articles': self.ui(self.app.refresh_articles); return {'message':'Обновление артикулов запрошено'}
         if action=='printers': self.app.background(self.app.refresh_printers); return {'message':'Список принтеров обновляется'}
@@ -159,6 +160,12 @@ class BrowserBridge:
                 try: return self.print_plan(args)
                 finally: self.app.busy=False
             if action=='settings':
+                routes=args.get('routes')
+                if isinstance(routes,dict) and routes.get('mode')=='delivery':
+                    config=normalize_routes(routes)
+                    self.ui(lambda:self.app.configure_delivery_printers(config))
+                    self.plans.clear()
+                    return {'message':'Принтеры доставок сохранены. Все артикулы печатаются по выбранной доставке.'}
                 names=self.ui(lambda:list(self.app.printer_names))
                 printer=args.get('printer')
                 if printer not in names: raise ValueError('Выберите принтер Windows')

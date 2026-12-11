@@ -69,6 +69,9 @@ def print_status(item_id, state, receipts=None):
     if state.get('printed', {}).get(key, {}).get('status') in ('crm-shipped','owner-date-archive','browser-confirmed'):
         return True, 'Напечатано / подтверждено общей историей'
     if key in state.get('uncertain', {}):
+        status=state['uncertain'][key].get('status')
+        if status=='browser-dispatched': return False, 'Передано браузеру; подтверждения драйвера нет'
+        if status=='browser-submitting': return False, 'Отправка браузером не подтверждена'
         return False, 'Печать не подтверждена'
     printed = state.get('printed', {}).get(key, {})
     if printed.get('status') == 'submitted':
@@ -160,5 +163,14 @@ def parse_period(day_from, time_from, day_to, time_to):
 
 def merge_catalog(cached, incoming):
     values = {str(v['id']): v for v in cached}
-    values.update({str(v['id']): v for v in incoming})
+    for item in incoming:
+        key=str(item['id']); values[key]={**values.get(key,{}),**item}
     return list(values.values())
+
+
+def catalog_for_view(cached,scope):
+    """Старые поля остаются на диске; исключённые из полного ответа скрыты."""
+    if not isinstance(scope,dict) or not isinstance(scope.get('ids'),list) or not isinstance(scope.get('from'),(int,float)):
+        return cached
+    current={str(value) for value in scope['ids']}
+    return [item for item in cached if item.get('createdAt',0)<scope['from'] or str(item['id']) in current]

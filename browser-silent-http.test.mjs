@@ -4,6 +4,7 @@ import {mkdtemp, rm, readFile, writeFile} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {pathToFileURL} from 'node:url';
+import {createHash} from 'node:crypto';
 import {createApp} from './http-app.mjs';
 import {createBrowserPrinting} from './browser-printing.mjs';
 import {createBrowserDispatch} from './browser-dispatch.mjs';
@@ -13,7 +14,7 @@ import {createBrowserControl} from './browser-control.mjs';
 const CLIENT_A = 'a'.repeat(32), CLIENT_B = 'b'.repeat(32);
 const PNG = Buffer.concat([Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]), Buffer.from('synthetic-page-only')]);
 
-async function setup(t) {
+async function setup(t,printingMode='browser') {
   const folder = await mkdtemp(join(tmpdir(), 'silent-http-'));
   let server;
   t.after(async () => {if (server) await new Promise(resolve => server.close(resolve));await rm(folder, {recursive: true, force: true});});
@@ -43,7 +44,8 @@ async function setup(t) {
     sessionId: req => sessions.get(req.headers.cookie)?.id || null,
     sessionActive: id => [...sessions.values()].some(session => session.id === id)
   };
-  server = createApp({sync: {}, auth, amocrm, printDevices: devices, browserControl: control, browserPrinting: printing, browserDispatch: dispatch});
+  const token='t'.repeat(43);
+  server = createApp({sync: {}, auth, amocrm, printDevices: devices, browserControl: control, browserPrinting: printing, browserDispatch: dispatch,printingMode,printAgentHash:createHash('sha256').update(token).digest('hex')});
   await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
   const url = 'http://127.0.0.1:' + server.address().port;
   const get = (path, cookie = 'owner=A') => fetch(url + path, {headers: {Cookie: cookie}, redirect: 'manual'});
@@ -65,8 +67,31 @@ async function setup(t) {
     const response = await post('/api/browser/auto/acquire', {client}, {cookie});assert.equal(response.status, 200);
     const lease = await response.json();assert.equal(lease.active, true);return lease;
   }
-  return {get, post, job, acquire, dispatch, dispatchFile, devices, control, rasterCalls: () => rasterCalls};
+  const agent=(path,body)=>fetch(url+'/api/print-agent/'+path,{method:body?'POST':'GET',headers:{Authorization:'Bearer '+token,'X-Print-Client':CLIENT_A,'Content-Type':'application/json'},...(body?{body:JSON.stringify(body)}:{})});
+  return {get, post, job, acquire, dispatch, dispatchFile, devices, control, agent,rasterCalls: () => rasterCalls};
 }
+
+test('module mode restores local presence, preserves dispatch history and rejects the old silent automatic path',async t=>{
+  const x=await setup(t,'module');
+  x.control.publish('legacy:'+CLIENT_A,{snapshot:{printers:['P1','P2'],items:[],moduleVersion:'2.7.0'}});
+  assert.equal((await x.post('/api/browser/presence/acquire',{client:CLIENT_A,localClient:CLIENT_A})).status,409,'old modules cannot silently ignore delivery routing');
+  x.control.publish('legacy:'+CLIENT_A,{snapshot:{printers:['P1','P2'],items:[],moduleVersion:'2.8.0'}});
+  assert.equal((await x.post('/api/browser/command',{device:'legacy:'+CLIENT_A,action:'settings',args:{printer:'P1'},requestId:'s'.repeat(32)})).status,409,'a stale page cannot erase delivery choices');
+  const config=await (await x.get('/api/browser/config')).json();assert.equal(config.printingMode,'module');assert.equal(config.pollSeconds,300);assert.match(config.cacheScope,/^[a-f0-9]{64}$/);
+  assert.equal((await x.get('/api/browser/config','')).status,401);
+  assert.equal((await x.agent('claim',{id:102})).status,423);
+  const lease=await (await x.post('/api/browser/presence/acquire',{client:CLIENT_A,localClient:CLIENT_A})).json();assert.equal(lease.active,true);
+  assert.equal((await x.post('/api/browser/auto/acquire',{client:CLIENT_A})).status,409);
+  assert.equal((await x.post('/api/browser/print-jobs',{ids:[101],automatic:true})).status,409);
+  const sent=await x.dispatch.reserve({jobId:'previous-browser-job',ids:['101'],owner:'admin',client:CLIENT_A});
+  assert.equal((await x.post('/api/browser/auto/finish',{token:sent.token,client:CLIENT_A})).status,200,'old acknowledgements remain accepted');
+  const history=await (await x.agent('history')).json();assert.equal(history.uncertain['101'].status,'browser-dispatched');assert.equal(history.printed['101'],undefined);
+  assert.deepEqual(await (await x.agent('claim',{id:101})).json(),{claimed:false});
+  assert.deepEqual(await (await x.agent('claim',{id:102})).json(),{claimed:true});
+  const catalog=await (await x.get('/api/browser/catalog?from=0')).json();assert.equal(catalog.printingMode,'module');assert.equal(catalog.items[0].browserDispatched,true);
+  assert.equal((await x.post('/api/browser/presence/release',{client:CLIENT_A,lease:lease.lease})).status,200);
+  assert.equal((await x.agent('claim',{id:103})).status,423);
+});
 
 test('dispatch-enabled catalog works with no published PC and keeps authentication/Origin checks', async t => {
   const x = await setup(t);
