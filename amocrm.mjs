@@ -1,4 +1,4 @@
-import {readFile, writeFile, rename, chmod, mkdir, unlink} from 'node:fs/promises';
+import {readFile, writeFile, rename, chmod, mkdir, unlink, stat, chown} from 'node:fs/promises';
 import {randomBytes, createHash} from 'node:crypto';
 import {orderComposition} from './order-composition.mjs';
 import {deliveryInfo} from './delivery-service.mjs';
@@ -14,6 +14,24 @@ export async function createAmoCrm(file, origin, {fetcher = fetch, now = Date.no
   let stored = {};
   try { stored = JSON.parse(await readFile(file, 'utf8')); await chmod(file, 0o600); }
   catch (error) { if (error.code !== 'ENOENT') throw new Error('Не удалось прочитать настройки amoCRM'); }
+  // Root maintenance scripts must keep private files usable by the actual service account.
+  let inheritedOwner=null;
+  if(process.getuid?.()===0){
+    try{const owner=await stat(file);if(owner.uid>0)inheritedOwner={uid:owner.uid,gid:owner.gid};}
+    catch(error){if(error.code!=='ENOENT')throw new Error('Не удалось определить владельца настроек amoCRM');}
+  }
+  const adopt=target=>inheritedOwner?chown(target,inheritedOwner.uid,inheritedOwner.gid):Promise.resolve();
+  const ownedDirectories=new Map();
+  async function snapshotDirectory(name){
+    const folder=new URL('./',new URL(name,snapshotFolder));
+    if(!inheritedOwner){await mkdir(folder,{recursive:true,mode:0o700});return;}
+    const [kind,id]=name.split('/');
+    for(const directory of [snapshotFolder,new URL(kind+'/',snapshotFolder),new URL(kind+'/'+id+'/',snapshotFolder)]){
+      const key=String(directory);
+      if(!ownedDirectories.has(key))ownedDirectories.set(key,(async()=>{await mkdir(directory,{recursive:true,mode:0o700});await adopt(directory);})());
+      await ownedDirectories.get(key);
+    }
+  }
   const redirectUri = origin ? origin + callbackPath : null;
   const pending = new Map();
   const snapshots = new Map();
@@ -31,11 +49,12 @@ export async function createAmoCrm(file, origin, {fetcher = fetch, now = Date.no
     const batch=[...snapshots];
     try{
       for(let start=0;start<batch.length;start+=20)await Promise.all(batch.slice(start,start+20).map(async([name,content])=>{
-        const target=new URL(name,snapshotFolder);await mkdir(new URL('./',target),{recursive:true,mode:0o700});
+        const target=new URL(name,snapshotFolder);await snapshotDirectory(name);
         let existing;try{existing=await readFile(target,'utf8');}catch(error){if(error.code!=='ENOENT')throw error;}
+        if(existing!==undefined)await adopt(target);
         if(existing!==content){
           const temp=new URL(target.toString()+'.'+randomBytes(8).toString('hex')+'.tmp');
-          try{await writeFile(temp,content,{flag:'wx',mode:0o600});await rename(temp,target);}finally{await unlink(temp).catch(error=>{if(error.code!=='ENOENT')throw error;});}
+          try{await writeFile(temp,content,{flag:'wx',mode:0o600});await adopt(temp);await rename(temp,target);}finally{await unlink(temp).catch(error=>{if(error.code!=='ENOENT')throw error;});}
         }
         if(snapshots.get(name)===content)snapshots.delete(name);
       }));
@@ -48,6 +67,7 @@ export async function createAmoCrm(file, origin, {fetcher = fetch, now = Date.no
     const temp = new URL(file.toString() + '.tmp');
     await writeFile(temp, JSON.stringify(value), {mode: 0o600});
     await chmod(temp, 0o600);
+    await adopt(temp);
     await rename(temp, file);
     stored = value;
   }

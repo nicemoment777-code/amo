@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {mkdtemp, readFile, rm, stat, readdir} from 'node:fs/promises';
+import {mkdtemp, readFile, rm, stat, readdir, writeFile, chown} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {pathToFileURL} from 'node:url';
@@ -24,6 +24,22 @@ async function fixture(t, options = {}) {
   return {service, file, calls};
 }
 const params = url => new URLSearchParams({state: new URL(url).searchParams.get('state'), code: 'private-code', referer: 'snegostroy.amocrm.ru'});
+
+test('root maintenance preserves the service owner for refreshed credentials and new or existing private snapshots',{skip:process.getuid?.()!==0?'Требует root в Linux; все файлы создаются только во временной папке.':false},async t=>{
+ const dir=await mkdtemp(join(tmpdir(),'amocrm-root-owner-'));t.after(()=>rm(dir,{recursive:true,force:true}));
+ const file=pathToFileURL(join(dir,'amocrm.json')),uid=65534,gid=65534;
+ await writeFile(file,'{}',{mode:0o600});await chown(file,uid,gid);await chown(dir,uid,gid);
+ const fetcher=async url=>url.endsWith('/oauth2/access_token')?Response.json({access_token:'access',refresh_token:'refresh',expires_in:3600}):url.includes('/pipelines/')?Response.json({_embedded:{statuses:[]}}):Response.json({_embedded:{leads:[{id:1,created_at:1,pipeline_id:8604134,custom_fields_values:[],cabinetSnapshot:{private:'preserved'}}]}});
+ let service=await createAmoCrm(file,'https://example.test',{fetcher});await service.configure(credentials);await service.callback(params(service.start('owner')),'owner');await service.printCandidates(0);
+ const root=new URL('./amocrm-snapshots/',file),kind=new URL('leads/',root),leaf=new URL('1/',kind),snapshot=new URL((await readdir(leaf))[0],leaf);
+ for(const target of [file,root,kind,leaf,snapshot]){const info=await stat(target);assert.equal(info.uid,uid);assert.equal(info.gid,gid);}
+ assert.equal((await stat(snapshot)).mode&0o777,0o600);assert.equal((await stat(leaf)).mode&0o777,0o700);
+ // Emulate directories/files left behind by an older root audit, then import the same snapshot.
+ for(const target of [root,kind,leaf,snapshot])await chown(target,0,0);
+ service=await createAmoCrm(file,'https://example.test',{fetcher});await service.printCandidates(0);
+ for(const target of [file,root,kind,leaf,snapshot])assert.equal((await stat(target)).uid,uid);
+ assert.deepEqual((await readdir(leaf)).filter(name=>name.endsWith('.tmp')),[]);
+});
 
 async function printedFixture(t){
  const state={stages:[{id:10,name:'Документы на печать'},{id:20,name:'Напечатано'},{id:30,name:'Передано в доставку'}],lead:{id:100,pipeline_id:8604134,status_id:10,custom_fields_values:[{field_name:'Private field',values:[{value:'Preserve'}]}]},calls:[],patch:()=>new Response(null,{status:204})};
