@@ -21,11 +21,12 @@ async function readJson(req, limit) {
   catch { throw new Error('Некорректный JSON'); }
 }
 
-export function createApp({sync, auth, webhookSecret, amocrm, printAgentHash = '', labelHosts = [], printDevices, browserControl, browserPrinting,browserDispatch, printingMode='browser', installerFile=new URL('./data/private/SnowbrickSetup.exe',import.meta.url)}) {
+export function createApp({sync, auth, webhookSecret, amocrm, printAgentHash = '', labelHosts = [], printDevices, browserControl, browserPrinting,browserDispatch, crmPrintSync,printingMode='browser', installerFile=new URL('./data/private/SnowbrickSetup.exe',import.meta.url)}) {
   const catalogs=new Map(),browserBatches=new Map();let preparingBrowser=false;
   const presence=createBrowserPresence({sessionActive:key=>auth.sessionActive?auth.sessionActive(key):true});
   const autoPresence=createBrowserPresence({sessionActive:key=>auth.sessionActive?auth.sessionActive(key):true});
   const deliveryModule=id=>{const parts=String(browserControl.snapshot(id).moduleVersion||'').split('.').map(Number);return parts[0]>2||parts[0]===2&&parts[1]>=8;};
+  const syncPrintedStage=()=>{crmPrintSync?.run().catch(()=>{});};
   const printHistory=()=>{const value=printDevices.history?.()||{printed:{},uncertain:{},events:[]};return {...value,uncertain:{...value.uncertain,...browserDispatch?.history().uncertain}};};
   const sessionId=req=>auth.sessionId?auth.sessionId(req):createHash('sha256').update(req.headers.cookie||'').digest('hex');
   const server = http.createServer(async (req, res) => {
@@ -91,18 +92,18 @@ export function createApp({sync, auth, webhookSecret, amocrm, printAgentHash = '
           return json(405,{error:'Недопустимое действие'});
         }
         if (printDevices && req.method==='POST' && path==='/api/print-agent/mark-printed') {
-          return json(200,await printDevices.markOwnerPrinted((await readJson(req,1024)).id));
+          const result=await printDevices.markOwnerPrinted((await readJson(req,1024)).id);syncPrintedStage();return json(200,result);
         }
         if (printDevices && path==='/api/print-agent/history') {
           if (req.method==='GET') return json(200,printHistory());
-          if (req.method==='POST') return json(200,await printDevices.record((await readJson(req,100000)).entries,owner));
+          if (req.method==='POST'){const result=await printDevices.record((await readJson(req,100000)).entries,owner);syncPrintedStage();return json(200,result);}
           return json(405,{error:'Недопустимое действие'});
         }
         if (printDevices && req.method === 'POST' && ['/api/print-agent/claim', '/api/print-agent/complete'].includes(path)) {
           const body = await readJson(req, 1024);
           if(path.endsWith('/claim')&&browserControl&&!presence.allows(owner+':'+req.headers['x-print-client']))return json(423,{error:'Печать приостановлена: откройте личный кабинет на этом компьютере.'});
           if(path.endsWith('/claim')&&browserDispatch?.history().uncertain[String(body.id)])return json(200,{claimed:false});
-          return json(200, path.endsWith('/claim') ? await printDevices.claim(body.id, owner) : await printDevices.complete(body.id, owner));
+          const result=path.endsWith('/claim')?await printDevices.claim(body.id,owner):await printDevices.complete(body.id,owner);if(path.endsWith('/complete'))syncPrintedStage();return json(200,result);
         }
         if (req.method !== 'GET') return json(405, {error: 'Требуется GET'});
         const params = new URL(req.url, 'http://localhost').searchParams;
@@ -181,7 +182,7 @@ export function createApp({sync, auth, webhookSecret, amocrm, printAgentHash = '
       }
       if(req.method==='POST'&&path==='/api/printing/mark-printed'&&printDevices){
         if(!auth.enabled||!session)return json(403,{error:'Войдите на сайт'});
-        return json(200,await printDevices.markOwnerPrinted((await readJson(req,1024)).id));
+        const result=await printDevices.markOwnerPrinted((await readJson(req,1024)).id);syncPrintedStage();return json(200,result);
       }
       if(req.method==='POST'&&path==='/api/printing/recover'&&printDevices){
         if(!auth.enabled||!session)return json(403,{error:'Войдите на сайт'});
@@ -194,6 +195,7 @@ export function createApp({sync, auth, webhookSecret, amocrm, printAgentHash = '
       if (req.method === 'GET' && path === '/api/auth/session') return json(200, {enabled: auth.enabled, username: session?.username});
       if (browserControl && path.startsWith('/api/browser/')) {
         if (!auth.enabled || !session) return json(403,{error:'Войдите на сайт'});
+        if(path==='/api/browser/crm-print-sync'&&req.method==='GET')return json(200,crmPrintSync?.status()||{pending:0,blocked:0,lastError:null,revision:0});
         if(path==='/api/browser/config'&&req.method==='GET')return json(200,{printingMode,pollSeconds:300,cacheScope:createHash('sha256').update(String(auth.origin)+':'+session.username).digest('hex')});
         if(path==='/api/browser/silent-launcher'&&req.method==='GET'){const script=await readFile(new URL('./ops/start-silent-browser.cmd',import.meta.url));res.writeHead(200,{'Content-Type':'application/octet-stream','Content-Disposition':'attachment; filename="Snowbrick-AutoPrint.cmd"'});return res.end(script);}
         if(browserDispatch&&req.method==='POST'&&path.startsWith('/api/browser/auto/')){
@@ -220,7 +222,7 @@ export function createApp({sync, auth, webhookSecret, amocrm, printAgentHash = '
           if(req.method==='GET'&&!jobPath[2])return json(200,await browserPrinting.job(jobPath[1],session.username));
           if(req.method==='GET'&&['manifest','print','print-css'].includes(jobPath[2])){const {pages}=await browserPrinting.pages(jobPath[1],session.username);if(jobPath[2]==='manifest')return json(200,{pages});const document=printDocument(jobPath[1],pages);if(jobPath[2]==='print')res.setHeader('Content-Security-Policy',res.getHeader('Content-Security-Policy').replace("frame-ancestors 'none'","frame-ancestors 'self'"));res.writeHead(200,{'Content-Type':jobPath[2]==='print'?'text/html; charset=utf-8':'text/css'});return res.end(jobPath[2]==='print'?document.html:document.css);}
           if(req.method==='GET'&&jobPath[2]==='pdf'){const pdf=await browserPrinting.pdf(jobPath[1],session.username);const download=new URL(req.url,'http://localhost').searchParams.get('download')==='1';res.writeHead(200,{'Content-Type':'application/pdf','Content-Disposition':(download?'attachment':'inline')+'; filename="labels.pdf"'});return res.end(pdf);}
-          if(req.method==='POST'&&jobPath[2]==='confirm')return json(200,await browserPrinting.confirm(jobPath[1],session.username));
+          if(req.method==='POST'&&jobPath[2]==='confirm'){const result=await browserPrinting.confirm(jobPath[1],session.username);syncPrintedStage();return json(200,result);}
           return json(405,{error:'Действие недоступно'});
         }
         const browserLabel=path.match(/^\/api\/browser\/label\/(\d+)$/)?.[1];
@@ -248,7 +250,7 @@ export function createApp({sync, auth, webhookSecret, amocrm, printAgentHash = '
         if (req.method==='GET' && path==='/api/browser/catalog') {
           const from=Number(new URL(req.url,'http://localhost').searchParams.get('from'));
           if(!Number.isSafeInteger(from)||from<0||from>253402289999)return json(400,{error:'Некорректная дата'});
-          if(browserPrinting){const data=await browserPrinting.catalog(from);await printDevices.markShipped?.(data.items);const state=printHistory();return json(200,{items:webCatalog(data.items,state),journal:state.events,stale:!!data.stale,printingMode,pollSeconds:300,at:Date.now()});}
+          if(browserPrinting){const data=await browserPrinting.catalog(from);await printDevices.markShipped?.(data.items);const state=printHistory();return json(200,{items:webCatalog(data.items,state),journal:state.events,stale:!!data.stale,printingMode,pollSeconds:300,crmSyncRevision:crmPrintSync?.status().revision||0,at:Date.now()});}
           let cached=catalogs.get(from);
           if(!cached || Date.now()-cached.at>=300000) {
             if(catalogs.size>=8)catalogs.delete(catalogs.keys().next().value);

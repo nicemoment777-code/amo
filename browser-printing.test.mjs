@@ -11,6 +11,25 @@ test('an unavailable CRM restores the saved snapshot after server restart withou
 
 test('restart and tab filters reuse a fresh disk catalog without requesting CRM again',async t=>{const x=await setup(t);await x.service.catalog();const restored=createBrowserPrinting(x.options);assert.equal((await restored.catalog(10)).items.length,1);assert.equal((await restored.catalog(11)).items.length,0);assert.equal((await restored.item(1)).id,1);assert.equal(x.calls(),1);});
 
+test('CRM printed-stage updates patch memory and disk without increasing five-minute polling',async t=>{
+ const x=await setup(t);let stageName='Документы на печать',statusId=10;
+ const options={...x.options,amocrm:{...x.amo,printCandidates:async()=>{const data=await x.amo.printCandidates();return {...data,items:data.items.map(item=>({...item,statusId,stageName,searchText:'private local search'}))};}}};
+ const service=createBrowserPrinting(options);await service.catalog();await service.markCrmPrinted(1,{statusId:20,stageName:'Напечатано'});
+ assert.equal((await service.catalog()).items[0].stageName,'Напечатано');assert.equal(x.calls(),1);
+ const restored=createBrowserPrinting(options);assert.equal((await restored.catalog()).items[0].statusId,20);assert.equal(x.calls(),1);
+ x.tick(299999);await service.catalog();assert.equal(x.calls(),1);
+ // The next scheduled CRM snapshot is authoritative, including an explicit later/manual status change.
+ stageName='Передано в доставку';statusId=30;x.tick(1);assert.equal((await service.catalog()).items[0].stageName,'Передано в доставку');assert.equal(x.calls(),2);
+ stageName='Документы на печать';statusId=10;x.tick();assert.equal((await service.catalog()).items[0].statusId,10);assert.equal(x.calls(),3);
+});
+
+test('a status update during catalog preparation patches the older in-flight snapshot',async t=>{
+ const x=await setup(t);let release;const wait=new Promise(resolve=>release=resolve);
+ const service=createBrowserPrinting({...x.options,amocrm:{...x.amo,printCandidates:async()=>{await wait;const data=await x.amo.printCandidates();return {...data,items:data.items.map(item=>({...item,statusId:10,stageName:'Документы на печать'}))};}}});
+ const pending=service.catalog(),changed=service.markCrmPrinted(1,{statusId:20,stageName:'Напечатано'});release();await changed;
+ assert.equal((await pending).items[0].statusId,20);assert.equal((await service.catalog()).items[0].statusId,20);assert.equal(x.calls(),1);
+});
+
 test('concurrent label requests share one download and a restart reads the archived bytes',async t=>{
  const x=await setup(t);let downloads=0,metadata=0;const options={...x.options,amocrm:{...x.amo,printLabel:async id=>{metadata++;return x.amo.printLabel(id);}},download:async()=>{downloads++;return new Response('%PDF-private-cached');}};
  const service=createBrowserPrinting(options),results=await Promise.all([service.label(1),service.label(1)]);

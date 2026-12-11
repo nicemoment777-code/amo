@@ -109,3 +109,11 @@ export function mergeModuleHistory(catalog,localItems=[],history={printed:{},unc
     return item;
   });
 }
+
+export function crmPrintSyncNotice(value) {
+  const pending=Number.isSafeInteger(value?.pending)&&value.pending>0?value.pending:0;
+  const blocked=Number.isSafeInteger(value?.blocked)&&value.blocked>0?value.blocked:0;
+  const error=typeof value?.lastError==='string'?value.lastError.trim():'';
+  if(blocked||error)return {text:'Не удалось обновить этап amoCRM: '+(error||'требуется проверить синхронизацию.'),error:true};
+  return {text:pending?'Статусы amoCRM ожидают синхронизации: '+pending:'',error:false};
+}

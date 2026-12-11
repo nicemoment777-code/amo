@@ -45,7 +45,8 @@ async function setup(t,printingMode='browser') {
     sessionActive: id => [...sessions.values()].some(session => session.id === id)
   };
   const token='t'.repeat(43);
-  server = createApp({sync: {}, auth, amocrm, printDevices: devices, browserControl: control, browserPrinting: printing, browserDispatch: dispatch,printingMode,printAgentHash:createHash('sha256').update(token).digest('hex')});
+  let stageRuns=0;const crmPrintSync={run:async()=>{stageRuns++;},status:()=>({pending:1,blocked:0,lastError:null,revision:7})};
+  server = createApp({sync: {}, auth, amocrm, printDevices: devices, browserControl: control, browserPrinting: printing, browserDispatch: dispatch,crmPrintSync,printingMode,printAgentHash:createHash('sha256').update(token).digest('hex')});
   await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
   const url = 'http://127.0.0.1:' + server.address().port;
   const get = (path, cookie = 'owner=A') => fetch(url + path, {headers: {Cookie: cookie}, redirect: 'manual'});
@@ -68,7 +69,7 @@ async function setup(t,printingMode='browser') {
     const lease = await response.json();assert.equal(lease.active, true);return lease;
   }
   const agent=(path,body)=>fetch(url+'/api/print-agent/'+path,{method:body?'POST':'GET',headers:{Authorization:'Bearer '+token,'X-Print-Client':CLIENT_A,'Content-Type':'application/json'},...(body?{body:JSON.stringify(body)}:{})});
-  return {get, post, job, acquire, dispatch, dispatchFile, devices, control, agent,rasterCalls: () => rasterCalls};
+  return {get, post, job, acquire, dispatch, dispatchFile, devices, control, agent,stageRuns:()=>stageRuns,rasterCalls: () => rasterCalls};
 }
 
 test('module mode restores local presence, preserves dispatch history and rejects the old silent automatic path',async t=>{
@@ -91,6 +92,16 @@ test('module mode restores local presence, preserves dispatch history and reject
   const catalog=await (await x.get('/api/browser/catalog?from=0')).json();assert.equal(catalog.printingMode,'module');assert.equal(catalog.items[0].browserDispatched,true);
   assert.equal((await x.post('/api/browser/presence/release',{client:CLIENT_A,lease:lease.lease})).status,200);
   assert.equal((await x.agent('claim',{id:103})).status,423);
+});
+
+test('CRM sync status is authenticated and owner print confirmation triggers metadata sync only',async t=>{
+  const x=await setup(t,'module');assert.equal((await x.get('/api/browser/crm-print-sync','')).status,401);
+  assert.deepEqual(await (await x.get('/api/browser/crm-print-sync')).json(),{pending:1,blocked:0,lastError:null,revision:7});
+  assert.equal((await x.post('/api/printing/mark-printed',{id:101})).status,200);assert.equal(x.stageRuns(),1);
+  assert.equal(x.devices.history().printed['101'].status,'owner-marked');
+  const catalog=await (await x.get('/api/browser/catalog?from=0')).json();assert.equal(catalog.crmSyncRevision,7);
+  const lease=await x.dispatch.reserve({jobId:'unconfirmed-browser-only',ids:['102'],owner:'admin',client:CLIENT_A});
+  assert.equal((await x.post('/api/browser/auto/finish',{token:lease.token,client:CLIENT_A})).status,200);assert.equal(x.stageRuns(),1,'browser dispatch is never evidence of confirmed paper or driver printing');
 });
 
 test('dispatch-enabled catalog works with no published PC and keeps authentication/Origin checks', async t => {

@@ -13,8 +13,9 @@ try {
   $taskToken = ConvertFrom-SecureString -SecureString $taskSecure -AsPlainText
   if ($taskToken -notmatch '^[A-Za-z0-9_-]{32,128}$') { throw 'Invalid private access bundle.' }
   [IO.File]::WriteAllText($taskKeyFile,$taskToken,[Text.UTF8Encoding]::new($false))
-  $taskCompiler = Join-Path $env:WINDIR 'Microsoft.NET/Framework64/v4.0.30319/csc.exe'
-  & $taskCompiler /nologo /target:winexe /platform:x64 /reference:System.Windows.Forms.dll /reference:System.Security.dll /reference:System.Web.Extensions.dll /reference:System.IO.Compression.dll /reference:System.IO.Compression.FileSystem.dll /reference:Microsoft.CSharp.dll "/resource:$taskPayload,payload.zip" "/resource:$taskKeyFile,preconnected.token" "/out:$OutputPath" (Join-Path $taskProject 'desktop/Setup.cs')
+  $taskPython = Join-Path $env:USERPROFILE '.cache/codex-runtimes/codex-primary-runtime/dependencies/python/python.exe'
+  if (-not (Test-Path -LiteralPath $taskPython)) { $taskPython = (Get-Command python -ErrorAction Stop).Source }
+  & $taskPython (Join-Path $taskProject 'ops/dotnet_compiler.py') --kind installer --payload $taskPayload --token-file $taskKeyFile --output $OutputPath
   if ($LASTEXITCODE -ne 0) { throw 'Private installer compilation failed.' }
   'Personal installer built. Keep the file private.'
 } finally {

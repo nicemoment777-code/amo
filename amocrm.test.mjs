@@ -25,6 +25,55 @@ async function fixture(t, options = {}) {
 }
 const params = url => new URLSearchParams({state: new URL(url).searchParams.get('state'), code: 'private-code', referer: 'snegostroy.amocrm.ru'});
 
+async function printedFixture(t){
+ const state={stages:[{id:10,name:'Документы на печать'},{id:20,name:'Напечатано'},{id:30,name:'Передано в доставку'}],lead:{id:100,pipeline_id:8604134,status_id:10,custom_fields_values:[{field_name:'Private field',values:[{value:'Preserve'}]}]},calls:[],patch:()=>new Response(null,{status:204})};
+ const x=await fixture(t,{fetcher:async(url,options={})=>{
+  if(url.endsWith('/oauth2/access_token'))return Response.json({access_token:'access',refresh_token:'refresh',expires_in:3600});
+  state.calls.push({url,method:options.method||'GET',body:options.body});
+  if(url.includes('/pipelines/'))return Response.json({_embedded:{statuses:state.stages}});
+  if(options.method==='PATCH')return state.patch(options);
+  return Response.json(state.lead);
+ }});
+ await x.service.configure(credentials);await x.service.callback(params(x.service.start('owner')),'owner');return {...x,state};
+}
+
+test('markPrinted resolves unique stage names and changes only status_id after a fresh lead read',async t=>{
+ const {service,state}=await printedFixture(t);const result=await service.markPrinted(100);
+ assert.deepEqual(result,{changed:true,outcome:'updated',statusId:20,stageName:'Напечатано'});
+ assert.deepEqual(state.calls.map(v=>v.method),['GET','GET','PATCH']);assert.ok(state.calls[0].url.endsWith('/pipelines/8604134'));assert.ok(state.calls[1].url.endsWith('/leads/100'));
+ assert.deepEqual(JSON.parse(state.calls[2].body),{status_id:20});assert.deepEqual(state.lead.custom_fields_values[0].values,[{value:'Preserve'}]);
+});
+
+test('markPrinted never rolls back another stage, another pipeline or an already printed lead',async t=>{
+ const {service,state}=await printedFixture(t);
+ for(const status of [20,30,40,143]){
+  state.lead.status_id=status;const result=await service.markPrinted(100);assert.equal(result.changed,false);assert.equal(result.outcome,status===20?'already-printed':'skipped-stage');
+ }
+ state.lead.status_id=10;state.lead.pipeline_id=42;assert.equal((await service.markPrinted(100)).outcome,'skipped-pipeline');
+ assert.equal(state.calls.filter(v=>v.method==='PATCH').length,0);
+});
+
+test('markPrinted requires action for missing or duplicate stage names and never guesses IDs',async t=>{
+ const {service,state}=await printedFixture(t);
+ for(const stages of [[{id:10,name:'Документы на печать'}],[{id:10,name:'Документы на печать'},{id:20,name:'Напечатано'},{id:21,name:'  Напечатано  '}],[{id:10,name:'Документы на печать'},{id:11,name:'Документы на печать'},{id:20,name:'Напечатано'}]]){
+  state.stages=stages;await assert.rejects(service.markPrinted(100),error=>error.code==='CRM_PRINT_STAGE_CONFIG'&&error.actionRequired===true);
+ }
+ assert.equal(state.calls.filter(v=>v.method==='PATCH').length,0);assert.equal(state.calls.filter(v=>/\/leads\/100$/.test(v.url)).length,0);
+});
+
+test('a lost PATCH response retries by reading the current stage and does not PATCH twice',async t=>{
+ const {service,state}=await printedFixture(t);state.patch=()=>{state.lead.status_id=20;throw Error('private-provider-body');};
+ await assert.rejects(service.markPrinted(100),error=>!error.message.includes('private-provider-body'));
+ assert.equal((await service.markPrinted(100)).outcome,'already-printed');assert.equal(state.calls.filter(v=>v.method==='PATCH').length,1);
+});
+
+test('CRM print sync preserves Retry-After without exposing provider bodies',async t=>{
+ const {service,state}=await printedFixture(t);state.patch=()=>new Response('private-provider-body',{status:429,headers:{'retry-after':'120'}});
+ await assert.rejects(service.markPrinted(100),error=>error.retryAfterMs===120000&&!error.message.includes('private-provider-body'));
+ state.stages[0].name='Передано в доставку';await assert.rejects(service.markPrinted(100),error=>error.code==='CRM_PRINT_STAGE_CONFIG');
+ assert.equal(state.calls.filter(v=>v.method==='PATCH').length,1);
+});
+
 test('OAuth state is session-bound, single-use and expires; account is fixed', async t => {
   let clock = 0;
   const {service, calls} = await fixture(t, {now: () => clock});

@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {deliveryPrinterSettings,deliveryPrinterSlots,mergeModuleHistory} from './public/printer-model.js';
+import {deliveryPrinterSettings,deliveryPrinterSlots,mergeModuleHistory,crmPrintSyncNotice} from './public/printer-model.js';
 
 test('принтеры служб не зависят от артикула; один принтер допускает обе доставки',()=>{
   const settings=deliveryPrinterSettings([{printer:'Яндекс принтер',services:['yandex']},{printer:'СДЭК принтер',services:['cdek']}]);
@@ -29,4 +29,12 @@ test('общая история, browser-dispatched и локальные оши
   assert.equal(merged[2].browserDispatched,true);assert.equal(merged[2].confirmed,false);
   assert.equal(merged[3].printError,true);assert.deepEqual(merged[3].reasons,['Нет принтера']);
   assert.equal(catalog[0].confirmed,false);assert.equal(catalog[3].reasons.length,0);
+});
+
+test('очередь этапов amoCRM не подменяет состояние успешной физической печати',()=>{
+  assert.deepEqual(crmPrintSyncNotice({pending:3,blocked:0,lastError:''}),{text:'Статусы amoCRM ожидают синхронизации: 3',error:false});
+  const blocked=crmPrintSyncNotice({pending:1,blocked:1,lastError:'Этап недоступен'});
+  assert.equal(blocked.error,true);assert.equal(blocked.text,'Не удалось обновить этап amoCRM: Этап недоступен');
+  assert.equal(crmPrintSyncNotice({pending:0,blocked:0,lastError:'Нет связи'}).error,true);
+  assert.deepEqual(crmPrintSyncNotice({pending:0,blocked:0,lastError:''}),{text:'',error:false});
 });

@@ -9,7 +9,7 @@
  <div class="printer-help"><span id="printerStatus" role="status"></span><span id="browserActivityText" role="status">Подключаем модуль этого компьютера…</span></div>
 </div>
 <form id="searchForm" class="row"><label for="search">Поиск заявок</label><input id="search" type="search" placeholder="Артикул, телефон, почта, ФИО, номер заказа, трек-номер или другие данные amoCRM"><button type="submit">Поиск</button><button id="resetSearch" type="button">Сбросить</button></form>
-<div class="row order-toolbar"><button id="printCurrent" class="primary">Печатать всё в этой вкладке</button><span id="autoState" role="status"></span><div id="ordersLoading" class="catalog-progress" role="status" hidden><span class="loading-spinner" aria-hidden="true"></span><span id="loadingText">Обновляем заявки…</span></div></div>
+<div class="row order-toolbar"><button id="printCurrent" class="primary">Печатать всё в этой вкладке</button><span id="autoState" role="status"></span><span id="crmSyncState" role="status" hidden></span><div id="ordersLoading" class="catalog-progress" role="status" hidden><span class="loading-spinner" aria-hidden="true"></span><span id="loadingText">Обновляем заявки…</span></div></div>
 <nav id="statuses" aria-label="Этап заявки"></nav>
 <section id="orders" data-card-scale="6" aria-live="polite"></section>
 <footer><span id="notice" role="status">Новые данные amoCRM — каждые 5 минут. Этикетки и история сохраняются на сервере и компьютере.</span><button id="refresh">Обновить заявки</button></footer>

@@ -8,10 +8,12 @@ export async function createPrintDevices(file, {now = Date.now} = {}) {
   try { data = JSON.parse(await readFile(file, 'utf8')); await chmod(file, 0o600); }
   catch (e) { if (e.code !== 'ENOENT') throw new Error('Не удалось прочитать устройства печати'); }
   data.events ||= {};
+  data.crmPrintSync ||= {};
   const pending = new Map(), attempts = new Map();
   let tail = Promise.resolve();
   const serial = work => { const result = tail.then(work); tail = result.catch(() => {}); return result; };
   async function save(next) {
+    if(next.crmPrintSync!==data.crmPrintSync)next={...next,crmSyncRevision:(data.crmSyncRevision||0)+1};
     const temp = new URL(file.toString() + '.tmp');
     await writeFile(temp, JSON.stringify(next), {mode: 0o600}); await chmod(temp, 0o600); await rename(temp, file); data = next;
   }
@@ -20,6 +22,9 @@ export async function createPrintDevices(file, {now = Date.now} = {}) {
     for (const [key, item] of attempts) if (item.until <= now()) attempts.delete(key);
   }
   function validId(id) { if (!/^\d{1,20}$/.test(String(id))) throw new Error('Некорректная заявка'); return String(id); }
+  function enqueue(queue,id) {
+    queue[id]={version:randomBytes(16).toString('hex'),status:'pending',at:now(),nextAt:now(),attempts:0};
+  }
   return {
     begin(body, ip) {
       prune();
@@ -56,9 +61,9 @@ export async function createPrintDevices(file, {now = Date.now} = {}) {
     list: () => Object.entries(data.devices).map(([id, item]) => ({id, name: item.name, revoked: item.revoked})),
     revoke: id => serial(async () => { if (!data.devices[id]) throw new Error('Устройство не найдено'); await save({...data, devices: {...data.devices, [id]: {...data.devices[id], revoked: true}}}); return {ok: true}; }),
     markBrowserPrinted: ids => serial(async()=>{
-      const browserPrinted={...data.browserPrinted};
-      for(const id of ids)browserPrinted[validId(id)]={at:Math.floor(now()/1000),status:'browser-confirmed'};
-      await save({...data,browserPrinted});
+      const browserPrinted={...data.browserPrinted},crmPrintSync={...data.crmPrintSync};let changed=false;
+      for(const id of ids){const key=validId(id);if(browserPrinted[key]?.status==='browser-confirmed')continue;browserPrinted[key]={at:Math.floor(now()/1000),status:'browser-confirmed'};enqueue(crmPrintSync,key);changed=true;}
+      if(changed)await save({...data,browserPrinted,crmPrintSync});
     }),
     browserPreparation: (errors,ready) => serial(async()=>{
       const browserErrors={...data.browserErrors};
@@ -68,7 +73,9 @@ export async function createPrintDevices(file, {now = Date.now} = {}) {
     }),
     markOwnerPrinted: id => serial(async()=>{
       id=validId(id);
-      await save({...data,ownerPrinted:{...data.ownerPrinted,[id]:{at:Math.floor(now()/1000),status:'owner-marked'}}});
+      if(data.ownerPrinted?.[id]?.status==='owner-marked')return {ok:true};
+      const crmPrintSync={...data.crmPrintSync};enqueue(crmPrintSync,id);
+      await save({...data,ownerPrinted:{...data.ownerPrinted,[id]:{at:Math.floor(now()/1000),status:'owner-marked'}},crmPrintSync});
       return {ok:true};
     }),
     markShipped: items => serial(async()=>{
@@ -89,7 +96,7 @@ export async function createPrintDevices(file, {now = Date.now} = {}) {
     }),
     record: (entries, owner) => serial(async () => {
       if (!Array.isArray(entries) || entries.length>100) throw new Error('Некорректный журнал печати');
-      const events={...data.events}, jobs={...data.jobs};
+      const events={...data.events}, jobs={...data.jobs},crmPrintSync={...data.crmPrintSync};let changed=false;
       for (const entry of entries) {
         const id=validId(entry.id), eventId=entry.eventId;
         if (!/^[a-f0-9]{64}$/.test(eventId || '') || !Number.isSafeInteger(entry.at) || entry.at<0 || entry.at>Math.floor(now()/1000)+300 ||
@@ -101,9 +108,11 @@ export async function createPrintDevices(file, {now = Date.now} = {}) {
           continue;
         }
         events[key]=value;
+        changed=true;
         if (jobs[id]?.status!=='printed' || jobs[id].at<entry.at*1000) jobs[id]={owner,status:'printed',at:entry.at*1000};
+        enqueue(crmPrintSync,id);
       }
-      await save({...data,events,jobs});
+      if(changed)await save({...data,events,jobs,crmPrintSync});
       return {ok:true};
     }),
     recoverForManualRetry: body => serial(async()=>{
@@ -122,7 +131,37 @@ export async function createPrintDevices(file, {now = Date.now} = {}) {
     complete: (id, owner) => serial(async () => {
       id = validId(id); const job = data.jobs[id];
       if (!job || job.owner !== owner) throw new Error('Задание принадлежит другому устройству');
-      await save({...data, jobs: {...data.jobs, [id]: {...job, status: 'printed', at: now()}}}); return {ok: true};
-    })
+      if(job.status==='printed')return {ok:true};
+      const crmPrintSync={...data.crmPrintSync};enqueue(crmPrintSync,id);
+      await save({...data, jobs: {...data.jobs, [id]: {...job, status: 'printed', at: now()}},crmPrintSync}); return {ok: true};
+    }),
+    enqueuePrintedInDocuments: items => serial(async()=>{
+      const queue={...data.crmPrintSync};let changed=false;
+      for(const item of items){
+        const id=validId(item.id),stage=String(item.stageName||'').trim().toLowerCase().replace(/\s+/g,' ');
+        if(stage!=='документы на печать'||queue[id]||data.jobs[id]?.status==='claimed')continue;
+        const confirmed=data.jobs[id]?.status==='printed'||data.ownerPrinted?.[id]?.status==='owner-marked'||data.browserPrinted?.[id]?.status==='browser-confirmed';
+        if(!confirmed)continue;
+        enqueue(queue,id);changed=true;
+      }
+      if(changed)await save({...data,crmPrintSync:queue});
+      return {queued:changed};
+    }),
+    crmPending: (limit=25) => Object.entries(data.crmPrintSync).filter(([,value])=>value.status==='pending'&&value.nextAt<=now()).sort((a,b)=>a[1].at-b[1].at).slice(0,limit).map(([id,value])=>({id,...value})),
+    crmResult: (id,version,result) => serial(async()=>{
+      id=validId(id);const entry=data.crmPrintSync[id];
+      if(!entry||entry.version!==version||entry.status!=='pending')return {recorded:false};
+      let next;
+      if(result.ok===true)next={...entry,status:'done',completedAt:now(),outcome:String(result.outcome||'updated'),actionRequired:false};
+      else{
+        const attempts=entry.attempts+1,delay=Math.min(3600000,60000*2**Math.min(attempts-1,6)),hint=Number(result.retryAfterMs),retry=Number.isFinite(hint)&&hint>0?Math.min(hint,86400000):0;
+        next={...entry,attempts,nextAt:now()+Math.max(delay,retry),lastAt:now(),actionRequired:result.actionRequired===true,message:result.actionRequired===true?'Проверьте уникальные этапы «Документы на печать» и «Напечатано» в amoCRM.':'Не удалось обновить этап amoCRM. Сведения будут отправлены повторно без повторной печати.'};
+      }
+      await save({...data,crmPrintSync:{...data.crmPrintSync,[id]:next}});return {recorded:true};
+    }),
+    crmSyncStatus: () => {
+      const entries=Object.values(data.crmPrintSync),pending=entries.filter(value=>value.status==='pending');
+      return {pending:pending.length,blocked:pending.filter(value=>value.actionRequired).length,lastError:pending.find(value=>value.actionRequired)?.message||pending.find(value=>value.message)?.message||null,lastSuccessAt:Math.max(0,...entries.filter(value=>value.status==='done').map(value=>value.completedAt||0)),revision:data.crmSyncRevision||0};
+    }
   };
 }

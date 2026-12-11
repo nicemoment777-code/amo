@@ -18,3 +18,10 @@ jobs:
         with:
           node-version: '24'
       - run: node --test
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Check Windows installer compiler contract without network or keys
+        env:
+          PYTHONPATH: ops
+        run: python -m unittest discover -s ops -p test_dotnet_compiler.py

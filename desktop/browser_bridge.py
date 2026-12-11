@@ -63,7 +63,7 @@ class BrowserBridge:
                 'printError':blocked or str(item['id']) in state.get('preparationErrors',{}) or any(str(e.get('id'))==str(item['id']) for e in last.get('errors',[])),
                 'reasons':error_reasons(item,state,routes,local['printer'],last,receipts,local['printers'])})
         return {**local,'items':items,'routes':routes,'autoPrint':auto_print_enabled(worker.DATA),'printInterval':print_interval(worker.DATA),
-                'journal':read_entries(worker.DATA),'at':int(time.time()),'version':1,'moduleVersion':'2.8.0',
+                'journal':read_entries(worker.DATA),'at':int(time.time()),'version':1,'moduleVersion':'2.8.1',
                 'standalone':'--panel-only' not in sys.argv,'loopActive':bool(app.thread and app.thread.is_alive())}
 
     def plan(self, args):

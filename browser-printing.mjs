@@ -6,7 +6,7 @@ import {labelDownload} from './label-download.mjs';
 import {rasterBrowserPdf} from './browser-raster.mjs';
 export const CRM_POLL_MS=300000;
 export function createBrowserPrinting({folder,amocrm,printDevices,labelHosts=[],download=labelDownload,builder=prepareBrowserBatch,rasterizer=rasterBrowserPdf,now=Date.now}){
- let cache=null,active=false,ioTail=Promise.resolve(),catalogVersion=0;const running=new Set(),rasters=new Map(),metadata=new Map(),downloads=new Map();
+ let cache=null,active=false,ioTail=Promise.resolve(),catalogVersion=0,forceCatalog=false,patchVersion=0;const running=new Set(),rasters=new Map(),metadata=new Map(),downloads=new Map(),crmPatches=new Map();
  const io=work=>{const result=ioTail.then(work);ioTail=result.catch(()=>{});return result;};
  const path=id=>{if(!/^[a-f0-9]{48}$/.test(id))throw Error('Некорректная партия');return join(folder,'jobs',id);};
  async function writeAtomic(file,content){return io(async()=>{
@@ -16,6 +16,13 @@ export function createBrowserPrinting({folder,amocrm,printDevices,labelHosts=[],
  const save=(file,value)=>writeAtomic(file,JSON.stringify(value));
  const digest=value=>createHash('sha256').update(value).digest('hex');
  const orderId=id=>{const key=String(id);if(!/^\d{1,20}$/.test(key))throw Error('Некорректная заявка');return key;};
+ function patchCrmStages(data,since=-Infinity){
+  return {...data,items:data.items.map(item=>{
+   const patch=crmPatches.get(String(item.id));
+   if(!patch||patch.version<=since||String(item.stageName||'').trim().toLowerCase().replace(/\s+/g,' ')!=='документы на печать')return item;
+   const {version,...fields}=patch;return {...item,...fields,searchText:[item.searchText,patch.stageName].filter(Boolean).join('\n')};
+  })};
+ }
  async function savedCatalog(){
   const saved=await io(async()=>JSON.parse(await readFile(join(folder,'orders.json'),'utf8')));
   if(!Array.isArray(saved.items)||!Number.isFinite(saved.at)||saved.at>now())throw Error('Сохранённый каталог недоступен');
@@ -23,15 +30,16 @@ export function createBrowserPrinting({folder,amocrm,printDevices,labelHosts=[],
  }
  function catalog(from=0){
   if(!cache||!cache.inflight&&now()-cache.at>=CRM_POLL_MS){
-   const entry={at:now(),inflight:true};cache=entry;
+   const entry={at:now(),inflight:true,patchVersion},forced=forceCatalog;forceCatalog=false;cache=entry;
    entry.promise=(async()=>{
     let saved;try{saved=await savedCatalog();}catch{}
-    if(saved&&now()-saved.at<CRM_POLL_MS){entry.at=saved.at;return saved;}
+    if(!forced&&saved&&now()-saved.at<CRM_POLL_MS){entry.at=saved.at;return patchCrmStages(saved);}
     try{
-     const data=await amocrm.printCandidates(0,false,{details:true});entry.at=now();catalogVersion++;
+     const data=patchCrmStages(await amocrm.printCandidates(0,false,{details:true}),entry.patchVersion);entry.at=now();catalogVersion++;
+     for(const [id,patch] of crmPatches)if(patch.version<=entry.patchVersion)crmPatches.delete(id);
      await save(join(folder,'orders.json'),{...data,at:entry.at});return data;
     }catch(error){
-     if(saved){entry.at=now();return {...saved,stale:true};}
+     if(saved){entry.at=now();return {...patchCrmStages(saved),stale:true};}
      if(cache===entry)cache=null;throw error;
     }
    })().finally(()=>{entry.inflight=false;});
@@ -86,6 +94,17 @@ export function createBrowserPrinting({folder,amocrm,printDevices,labelHosts=[],
  }
  return {
   catalog,
+  invalidate(){cache=null;forceCatalog=true;catalogVersion++;},
+  async markCrmPrinted(id,{statusId,stageName}){
+   id=orderId(id);if(!Number.isSafeInteger(statusId)||statusId<=0||stageName!=='Напечатано')throw Error('Некорректный этап печати');
+   crmPatches.set(id,{version:++patchVersion,statusId,stageName,deliveryStage:null,shipped:false});
+   const entry=cache;let data;
+   try{data=entry?await entry.promise:await savedCatalog();}catch{return;}
+   const patched=patchCrmStages(data);
+   if(entry&&cache!==entry)return;
+   if(entry)entry.promise=Promise.resolve(patched);
+   await save(join(folder,'orders.json'),{...patched,at:entry?entry.at:data.at});
+  },
   label,
   async item(id){id=orderId(id);const data=await catalog();return data.items.find(item=>String(item.id)===id)||(await labelMetadata(id)).item;},
   async start(ids,owner,{automatic=false}={}){

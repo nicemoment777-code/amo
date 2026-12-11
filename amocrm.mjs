@@ -77,7 +77,10 @@ export async function createAmoCrm(file, origin, {fetcher = fetch, now = Date.no
     const token = await accessToken();
     const response = await fetcher(`https://${account}${path}`, {headers: {Authorization: `Bearer ${token}`}, redirect: 'error', signal: AbortSignal.timeout(30000)});
     if (response.status === 204) return {};
-    if (!response.ok) throw new Error(`Не удалось прочитать amoCRM (${response.status})`);
+    if (!response.ok) {
+      const retry=response.headers.get('retry-after'),seconds=Number(retry),until=retry?(Number.isFinite(seconds)?now()+seconds*1000:Date.parse(retry)):NaN;
+      throw Object.assign(new Error(`Не удалось прочитать amoCRM (${response.status})`),{retryAfterMs:Number.isFinite(until)?Math.max(0,until-now()):0});
+    }
     return response.json();
   }
   const fieldText = (lead, name) => (lead.custom_fields_values || []).filter(f => f.field_name?.trim().toLowerCase() === name.toLowerCase()).flatMap(f => f.values || []).map(v => v.value).filter(v => typeof v === 'string').join('\n').trim();
@@ -92,11 +95,12 @@ export async function createAmoCrm(file, origin, {fetcher = fetch, now = Date.no
     const unique=[...new Set(texts)];
     return unique.length===1?unique[0]:null;
   }
-  let shippedStatuses = new Set(), feedbackStatuses = new Set(), statusesAt = -Infinity, statusNames=new Map();
+  let shippedStatuses = new Set(), feedbackStatuses = new Set(), statusesAt = -Infinity, statusNames=new Map(),pipelineStatuses=[];
   const pickupCache=new Map();
-  async function loadStatuses() {
-    if (now()-statusesAt<300000) return;
+  async function loadStatuses(force=false) {
+    if (!force&&now()-statusesAt<300000) return;
     const pipeline=await get("/api/v4/leads/pipelines/8604134");
+    pipelineStatuses=pipeline._embedded?.statuses||[];
     statusNames=new Map((pipeline._embedded?.statuses||[]).map(v=>[v.id,v.name]));
     shippedStatuses=new Set((pipeline._embedded?.statuses||[]).filter(v=>['заказ отправлен','принято в сдэк','принят в сдэк','в пункте выдачи'].includes(v.name?.trim().toLowerCase().replace(/\s+/g,' '))).map(v=>v.id));
     feedbackStatuses=new Set((pipeline._embedded?.statuses||[]).filter(v=>v.name?.trim().toLowerCase().replace(/\s+/g,' ')==='форма обратной связи').map(v=>v.id));
@@ -158,6 +162,31 @@ export async function createAmoCrm(file, origin, {fetcher = fetch, now = Date.no
     if(pickupCache.size>10000)pickupCache.clear();
   }
   return {
+    markPrinted: id => serial(async()=>{
+      if(!/^\d{1,20}$/.test(String(id)))throw new Error('Некорректная заявка');
+      // Resolve names again before each mutation: stale stage IDs must never move a later-stage order backwards.
+      await loadStatuses(true);
+      const normalized=value=>String(value||'').trim().toLowerCase().replace(/\s+/g,' ');
+      const source=pipelineStatuses.filter(stage=>normalized(stage.name)==='документы на печать');
+      const target=pipelineStatuses.filter(stage=>normalized(stage.name)==='напечатано');
+      if(source.length!==1||target.length!==1||!Number.isSafeInteger(source[0].id)||!Number.isSafeInteger(target[0].id)||source[0].id<=0||target[0].id<=0||source[0].id===target[0].id){
+        throw Object.assign(new Error('В amoCRM должны быть уникальные этапы «Документы на печать» и «Напечатано».'),{code:'CRM_PRINT_STAGE_CONFIG',actionRequired:true});
+      }
+      const lead=await get('/api/v4/leads/'+id);remember('leads',[lead]);
+      try {
+      if(lead.pipeline_id!==8604134)return {changed:false,outcome:'skipped-pipeline'};
+      if(lead.status_id===target[0].id)return {changed:false,outcome:'already-printed',statusId:target[0].id,stageName:'Напечатано'};
+      if(lead.status_id!==source[0].id)return {changed:false,outcome:'skipped-stage'};
+      const token=await accessToken();let response;
+      try{response=await fetcher(`https://${account}/api/v4/leads/${id}`,{method:'PATCH',headers:{Authorization:`Bearer ${token}`,'Content-Type':'application/json'},body:JSON.stringify({status_id:target[0].id}),redirect:'error',signal:AbortSignal.timeout(30000)});}
+      catch{throw new Error('Не удалось обновить этап amoCRM. Будет повторена только передача сведений о печати.');}
+      if(!response.ok){
+        const retry=response.headers.get('retry-after'),seconds=Number(retry),until=retry?(Number.isFinite(seconds)?now()+seconds*1000:Date.parse(retry)):NaN;
+        throw Object.assign(new Error('Не удалось обновить этап amoCRM ('+response.status+').'),{retryAfterMs:Number.isFinite(until)?Math.max(0,until-now()):0});
+      }
+      return {changed:true,outcome:'updated',statusId:target[0].id,stageName:'Напечатано'};
+      } finally { await saveSnapshots(); }
+    }),
     reportItems: (from, to, pipelineId = null) => serial(async () => {
       const items = new Map();
       for (let page = 1; page <= 40; page++) {

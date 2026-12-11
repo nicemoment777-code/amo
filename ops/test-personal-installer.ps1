@@ -1,4 +1,4 @@
-# Installer checks use a synthetic key only; no credentials or network requests.
+# Installer checks use a synthetic key only; no credentials or CRM requests.
 $ErrorActionPreference='Stop'
 $taskRoot=Split-Path -Parent $PSScriptRoot
 $taskArea=Join-Path $taskRoot ('data/installer-unit-'+[guid]::NewGuid().ToString('N'))
@@ -11,9 +11,10 @@ $taskPayload=Join-Path $taskArea 'payload.zip'
 $taskDummy='TEST_ONLY_'+('a'*33)
 $taskKeyFile=Join-Path $taskArea 'synthetic-access.txt'
 [IO.File]::WriteAllText($taskKeyFile,$taskDummy,[Text.UTF8Encoding]::new($false))
-$taskCompiler=Join-Path $env:WINDIR 'Microsoft.NET/Framework64/v4.0.30319/csc.exe'
+$taskPython=Join-Path $env:USERPROFILE '.cache/codex-runtimes/codex-primary-runtime/dependencies/python/python.exe'
+if (-not (Test-Path -LiteralPath $taskPython)) { $taskPython=(Get-Command python -ErrorAction Stop).Source }
 $taskExe=Join-Path $taskArea 'SyntheticSetup.exe'
-& $taskCompiler /nologo /target:winexe /platform:x64 /reference:System.Windows.Forms.dll /reference:System.Security.dll /reference:System.Web.Extensions.dll /reference:System.IO.Compression.dll /reference:System.IO.Compression.FileSystem.dll /reference:Microsoft.CSharp.dll "/resource:$taskPayload,payload.zip" "/resource:$taskKeyFile,preconnected.token" "/out:$taskExe" (Join-Path $taskRoot 'desktop/Setup.cs')
+& $taskPython (Join-Path $taskRoot 'ops/dotnet_compiler.py') --kind installer --payload $taskPayload --token-file $taskKeyFile --output $taskExe --report (Join-Path $taskArea 'references.json')
 if ($LASTEXITCODE -ne 0) { throw 'Synthetic installer compilation failed' }
 $taskDest=Join-Path $taskArea 'installed'
 $taskProfile=Join-Path $taskDest 'test-profile'

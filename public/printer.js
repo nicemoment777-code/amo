@@ -1,4 +1,4 @@
-import {day,title,matchesOrderNumber,orderColors,orderedGroups,deliveryPrinterSettings,deliveryPrinterSlots,mergeModuleHistory} from '/printer-model.js';
+import {day,title,matchesOrderNumber,orderColors,orderedGroups,deliveryPrinterSettings,deliveryPrinterSlots,mergeModuleHistory,crmPrintSyncNotice} from '/printer-model.js';
 import {workflowTabs,workflowStatus,chronological} from '/order-workflow.js';
 const $=id=>document.getElementById(id),POLL=300000,pageClient=crypto.randomUUID().replaceAll('-','');
 const printerIcon='<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><path d="M6 9V3h12v6M6 17H3V9h18v8h-3M6 14h12v7H6z"/><path d="M17 11h2"/></svg>';
@@ -6,6 +6,7 @@ const copyIcon='<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strok
 const node=(tag,text,cls)=>{const el=document.createElement(tag);if(text!==undefined)el.textContent=text;if(cls)el.className=cls;return el;};
 const sleep=ms=>new Promise(resolve=>setTimeout(resolve,ms));
 let items=[],visible=[],catalog=null,catalogAt=0,snapshot=null,devices=[],device='',localClient='',browserLease=null,shouldResume=false,connecting=false,busy=false,refreshing=null,status='new',query='',limit=180,printerDraft=null,cacheKey='';
+let crmSync=null;
 function notice(text,error=false){$('notice').textContent=text;$('notice').classList.toggle('error',error);}
 function forgetCache(){if(cacheKey)try{sessionStorage.removeItem(cacheKey);}catch{}}
 async function request(path,body){const response=await fetch(path,{method:body?'POST':'GET',headers:body?{'Content-Type':'application/json','X-Print-Page':pageClient,'X-Print-Lease':browserLease?.lease||''}:{},body:body?JSON.stringify(body):undefined,cache:'no-store'});if(response.status===401){forgetCache();location.assign('/login');throw Error('Войдите в кабинет');}const value=await response.json();if(!response.ok)throw Error(value.error||'Не удалось выполнить действие');return value;}
@@ -54,6 +55,7 @@ function card(item){
  const heading=node('div',undefined,'cardheading'),logo=node('div',undefined,'delivery-logo '+item.deliveryService);logo.setAttribute('aria-label',item.deliveryService==='yandex'?'Яндекс Доставка':'СДЭК');logo.innerHTML=item.deliveryService==='yandex'?'<b class="ya-symbol">Я</b><span>ндекс<br><small>Доставка</small></span>':'<b class="cdek-symbol">CDEK</b>';
  const print=node('button',undefined,'printicon');print.innerHTML=printerIcon;print.dataset.unready=String(!item.hasLabel);print.setAttribute('aria-label','Печатать этикетку '+title(item));print.onclick=guarded(()=>printBatch([item]));heading.append(logo,node('div',String(item.orderNumber||item.id).replace(/\D/g,'').slice(0,4),'digits'),print);el.append(heading);
  el.append(node('time','Создано '+(item.createdAt>0?new Date(item.createdAt*1000).toLocaleString('ru-RU',{timeZone:'Europe/Moscow',day:'2-digit',month:'2-digit',year:'numeric',hour:'2-digit',minute:'2-digit'}).replace(',',''):'дата не указана'),'created'));
+ if(item.stageName){const stage=node('div','amoCRM: '+item.stageName,'crm-stage');stage.title='Этап в amoCRM: '+item.stageName;el.append(stage);}
  const number=node('div',undefined,'number');number.append(node('span',title(item)),copyButton(item.orderNumber||item.id,'Скопировать номер заявки'));el.append(number);
  if(item.trackingNumber){const track=node('div',undefined,'number tracking');track.append(node('span',item.trackingNumber),copyButton(item.trackingNumber,'Скопировать трек-номер'));el.append(track);}
  const sku=node('div',undefined,'skuline');sku.append(node('span',(item.skus||[]).join('; ')||'Без артикула'));el.append(sku);
@@ -77,13 +79,22 @@ async function savePrinters(){
  try{const settings=deliveryPrinterSettings(rows);await command('settings',settings);notice('Принтеры сохранены. Все артикулы направляются по выбранной доставке.');}
  finally{printerDraft=null;fillPrinters();controls();}
 }
+async function refreshCrmSync(){
+ try{
+  crmSync=await api('crm-print-sync');const state=crmPrintSyncNotice(crmSync);
+  $('crmSyncState').textContent=state.text;$('crmSyncState').classList.toggle('error',state.error);$('crmSyncState').hidden=!state.text;
+  return crmSync.revision!==undefined&&String(crmSync.revision)!==String(catalog?.crmSyncRevision??0);
+ }catch{$('crmSyncState').textContent='Не удалось проверить обновление этапов amoCRM.';$('crmSyncState').classList.add('error');$('crmSyncState').hidden=false;return false;}
+}
 async function refresh({catalogNow=false}={}){
  if(refreshing)return refreshing;
  refreshing=(async()=>{$('ordersLoading').hidden=false;$('orders').setAttribute('aria-busy','true');try{
   const data=await api('devices');devices=data.devices;device=localClient?(devices.find(value=>value.online&&value.id.endsWith(':'+localClient))?.id||''):'';
   let local=null;if(online())try{local=await api('snapshot?device='+encodeURIComponent(device));}catch{devices=devices.map(value=>value.id===device?{...value,online:false}:value);}
-  if(!catalog||catalogNow||Date.now()-catalogAt>=POLL){catalog=await api('catalog?from=0');catalogAt=Date.now();if(cacheKey)try{sessionStorage.setItem(cacheKey,JSON.stringify({at:catalogAt,catalog}));}catch{}}
-  const history=await api('history');snapshot=local;items=mergeModuleHistory(catalog.items,local?.items,history);
+  const crmChanged=await refreshCrmSync();
+  if(!catalog||catalogNow||crmChanged||Date.now()-catalogAt>=POLL){catalog=await api('catalog?from=0');catalogAt=Date.now();if(cacheKey)try{sessionStorage.setItem(cacheKey,JSON.stringify({at:catalogAt,catalog}));}catch{}}
+  const history=await api('history');
+  snapshot=local;items=mergeModuleHistory(catalog.items,local?.items,history);
   $('connection').textContent=catalog.stale?'amoCRM временно недоступна · сохранённые данные':'amoCRM подключена · обновление каждые 5 минут';
   $('archiveStatus').textContent=local?.archive||'Этикетки сохраняются на компьютере печати: рабочий стол → Этикетки доставка.';
   fillPrinters();render();

@@ -12,7 +12,9 @@ ROOT=Path(__file__).resolve().parent.parent
 RUNTIME=Path(os.environ['USERPROFILE'])/'.cache/codex-runtimes/codex-primary-runtime/dependencies'
 sys.path.insert(0,str(ROOT/'data'/'build-tools'))
 sys.path.insert(0,str(ROOT/'data'/'printing'/'vendor'))
+sys.path.insert(0,str(ROOT/'ops'))
 import PyInstaller.__main__
+from dotnet_compiler import compile_csharp,inspect_assembly
 
 def assets():
     dest=ROOT/'widget'/'images'; dest.mkdir(parents=True,exist_ok=True)
@@ -48,12 +50,13 @@ def app_assets():
     im.save(folder/'snowbrick-printer.png')
     im.save(folder/'snowbrick-printer.ico',sizes=[(16,16),(24,24),(32,32),(48,48),(64,64),(128,128),(256,256)])
     version=ROOT/'build'/'version-info.txt';version.parent.mkdir(exist_ok=True)
-    version.write_text("VSVersionInfo(ffi=FixedFileInfo(filevers=(2,8,0,0),prodvers=(2,8,0,0),mask=0x3f,flags=0x0,OS=0x40004,fileType=0x1,subtype=0x0,date=(0,0)),kids=[StringFileInfo([StringTable('040904B0',[StringStruct('CompanyName','Снегострой'),StringStruct('FileDescription','Снегострой — модуль печати'),StringStruct('FileVersion','2.8.0.0'),StringStruct('ProductName','Снегострой'),StringStruct('ProductVersion','2.8.0'),StringStruct('OriginalFilename','SnowbrickPrinter.exe')])]),VarFileInfo([VarStruct('Translation',[1033,1200])])])",encoding='utf-8')
+    version.write_text("VSVersionInfo(ffi=FixedFileInfo(filevers=(2,8,1,0),prodvers=(2,8,1,0),mask=0x3f,flags=0x0,OS=0x40004,fileType=0x1,subtype=0x0,date=(0,0)),kids=[StringFileInfo([StringTable('040904B0',[StringStruct('CompanyName','Снегострой'),StringStruct('FileDescription','Снегострой — модуль печати'),StringStruct('FileVersion','2.8.1.0'),StringStruct('ProductName','Снегострой'),StringStruct('ProductVersion','2.8.1'),StringStruct('OriginalFilename','SnowbrickPrinter.exe')])]),VarFileInfo([VarStruct('Translation',[1033,1200])])])",encoding='utf-8')
 
 def compile_helpers():
-    compiler=Path(os.environ['WINDIR'])/'Microsoft.NET'/'Framework64'/'v4.0.30319'/'csc.exe'
-    for name,refs in [('PrintHelper',['System.Drawing.dll','System.Web.Extensions.dll']),('TrayHost',['System.Windows.Forms.dll','System.Drawing.dll'])]:
-        subprocess.run([str(compiler),'/nologo','/codepage:65001','/target:exe','/platform:x64','/win32icon:'+str(ROOT/'desktop/assets/snowbrick-printer.ico'),*['/reference:'+ref for ref in refs],'/out:'+str(ROOT/'build'/(name+'.exe')),str(ROOT/'desktop'/(name+'.cs')),str(ROOT/'desktop/AppInfo.cs')],check=True)
+    for name in ('PrintHelper','TrayHost'):
+        output=ROOT/'build'/(name+'.exe')
+        refs=compile_csharp([ROOT/'desktop'/(name+'.cs'),ROOT/'desktop'/'AppInfo.cs'],output,platform='x64',icon=ROOT/'desktop/assets/snowbrick-printer.ico')
+        inspect_assembly(output,refs,ROOT/'build'/(name+'.references.json'))
 
 def build():
     if not (ROOT/'widget'/'images'/'logo.png').exists(): assets()
@@ -91,8 +94,10 @@ def build():
     with zipfile.ZipFile(payload,'w',compression=zipfile.ZIP_DEFLATED) as archive:
         for file in target.rglob('*'):
             if file.is_file(): archive.write(file,file.relative_to(target))
-    compiler=Path(os.environ['WINDIR'])/'Microsoft.NET'/'Framework64'/'v4.0.30319'/'csc.exe'
-    subprocess.run([str(compiler),'/nologo','/codepage:65001','/target:winexe','/platform:anycpu','/win32icon:'+str(ROOT/'desktop/assets/snowbrick-printer.ico'),'/win32manifest:'+str(ROOT/'desktop/windows.manifest'),'/reference:System.Windows.Forms.dll','/reference:System.Security.dll','/reference:System.Web.Extensions.dll','/reference:System.IO.Compression.dll','/reference:System.IO.Compression.FileSystem.dll','/reference:Microsoft.CSharp.dll','/resource:'+str(payload)+',payload.zip','/out:'+str(ROOT/'dist'/'SnowbrickSetup.exe'),str(ROOT/'desktop'/'Setup.cs'),str(ROOT/'desktop/AppInfo.cs')],check=True)
+    output=ROOT/'dist'/'SnowbrickSetup.exe'
+    refs=compile_csharp([ROOT/'desktop'/'Setup.cs',ROOT/'desktop'/'AppInfo.cs'],output,target='winexe',
+        icon=ROOT/'desktop/assets/snowbrick-printer.ico',manifest=ROOT/'desktop/windows.manifest',resources=[(payload,'payload.zip')])
+    inspect_assembly(output,refs,ROOT/'build'/'SnowbrickSetup.references.json')
     with zipfile.ZipFile(ROOT/'dist'/'snowbrick-amocrm-widget.zip','w',compression=zipfile.ZIP_DEFLATED) as archive:
         for file in (ROOT/'widget').rglob('*'):
             if file.is_file(): archive.write(file,file.relative_to(ROOT/'widget'))
