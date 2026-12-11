@@ -10,3 +10,5 @@ if(!response.ok)throw Error('Не удалось прочитать этапы a
 const stages=(await response.json())._embedded?.statuses||[];
 const normalize=value=>String(value||'').trim().toLowerCase().replace(/\s+/g,' ');
 console.log(JSON.stringify({sourceMatches:stages.filter(value=>normalize(value.name)==='документы на печать').length,targetMatches:stages.filter(value=>normalize(value.name)==='напечатано').length,stageNames:stages.map(value=>value.name),crmWrites:0,physicalPrints:0}));
+const queue=Object.values(JSON.parse(await readFile('/var/lib/amo/print-devices.json','utf8')).crmPrintSync||{});
+console.log(JSON.stringify({crmQueuePending:queue.filter(value=>value.status==='pending').length,crmQueueBlocked:queue.filter(value=>value.status==='pending'&&value.actionRequired).length,crmStagesUpdated:queue.filter(value=>value.status==='done'&&value.outcome==='updated').length,crmStagesAlreadyPrinted:queue.filter(value=>value.status==='done'&&value.outcome==='already-printed').length,crmStagesSkipped:queue.filter(value=>value.status==='done'&&value.outcome?.startsWith('skipped')).length}));
