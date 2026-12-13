@@ -4,7 +4,7 @@ import {generateKeyPairSync,privateDecrypt,createDecipheriv,createHash,constants
 import {mkdtemp,rm,readFile} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
-import {validateRequest,encryptReport,normalizeLead,orderReferences,createReadClient,runExport} from './ops/sales-comparison-export.mjs';
+import {validateRequest,encryptReport,normalizeLead,normalizeField,orderReferences,createReadClient,runExport} from './ops/sales-comparison-export.mjs';
 import {orderComposition} from './order-composition.mjs';
 const pair=generateKeyPairSync('rsa',{modulusLength:3072,publicKeyEncoding:{type:'spki',format:'pem'},privateKeyEncoding:{type:'pkcs8',format:'pem'}});
 const range=year=>({year,from:Math.floor(Date.parse(year+'-10-01T00:00:00+03:00')/1000),to:Math.floor(Date.parse(year+'-12-13T16:58:58+03:00')/1000)});
@@ -39,6 +39,15 @@ test('financial allowlist includes exact known CRM fields but excludes payment i
  const lead={id:1,created_at:range(2026).from,pipeline_id:1,status_id:142,custom_fields_values:names.map((name,index)=>({field_id:index,field_name:name,values:[{value:name==='PAYMENTID'?'private-payment-id':'100'}]}))};
  const value=normalizeLead(lead,{compositionOf:orderComposition,stages:new Map([['1:142','Won A'],['2:142','Won B']])});
  assert.equal(value.stageName,'Won A');assert.deepEqual(value.fields.map(field=>field.name),names.slice(0,-1));assert.equal(value.paymentReferencePresent,true);assert.ok(!JSON.stringify(value).includes('private-payment-id'));
+});
+test('promo names and codes enter the report while unrelated personal fields remain excluded',()=>{
+ const definitions=[{id:902417,name:'PROMOCODE',code:null},{id:917003,name:'ПРОМОКОД',code:'PROMOKOD'},{id:1,name:'Promo Code',code:null},{id:2,name:'Промо-код',code:null}];
+ const lead={id:1,created_at:range(2026).from,pipeline_id:10,status_id:20,custom_fields_values:[...definitions.map(field=>({field_id:field.id,field_name:field.name,field_code:field.code,values:[{value:'OPER'}]})),{field_id:3,field_name:'PROMOCODE_CONTACT',values:[{value:'private-person'}]},{field_id:4,field_name:'Телефон',values:[{value:'+79991234567'}]}]};
+ const value=normalizeLead(lead,{compositionOf:orderComposition});
+ assert.deepEqual(value.fields.map(field=>field.id),[902417,917003,1,2]);assert.ok(value.fields.every(field=>field.values[0].value==='OPER'));
+ for(const field of definitions)assert.equal(normalizeField(field).isRelevant,true);
+ assert.equal(normalizeField({id:3,name:'PROMOCODE_CONTACT'}).isRelevant,false);
+ assert.ok(!JSON.stringify(value).includes('private-person'));assert.ok(!JSON.stringify(value).includes('+79991234567'));
 });
 test('read client follows all pages, deduplicates IDs and never uses mutation methods',async()=>{
  const calls=[],client=createReadClient({readCredentials:async()=>({accessToken:'synthetic-token'}),spacingMs:0,fetcher:async(url,options)=>{calls.push({url,method:options.method});const page=new URL(url).searchParams.get('page');return Response.json(page==='1'?{_embedded:{leads:[{id:1},{id:2}]},_links:{next:{href:'ignored'}}}:{_embedded:{leads:[{id:2},{id:3}]}});}});

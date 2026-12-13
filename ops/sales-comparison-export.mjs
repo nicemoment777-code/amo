@@ -7,6 +7,8 @@ import {createPublicKey,publicEncrypt,randomBytes,createCipheriv,createHash,cons
 
 const ORIGIN='https://snegostroy.amocrm.ru';
 const paymentName=/^(?:оплачен[ао]?|оплачено|оплата|статус оплаты|сумма оплаты|сумма заказа|сумма товаров|стоимость заказа|стоимость товаров|стоимость доставки|итого|итоговая сумма|итоговая стоимость|заказ оплачен|предоплата|доплата|сумма предоплаты|способ оплаты|тип оплаты|метод оплаты|payment(?:[_ -](?:status|method|amount))?|paymentsystem|paid|amount|total|price|subtotal|delivery_price|discount|dyndiscount|quantity|количество(?: товара| товаров| станочков| станков| снегостроев)?)(?:\s*\([^)]*\))?$/iu;
+const promoName=/^(?:PROMO[ _-]?CODE|PROMO[ _-]?KOD|ПРОМО[ _-]?КОД)$/iu;
+const reportFieldName=value=>paymentName.test(String(value||''))||promoName.test(String(value||''));
 const productName=/^(?:PRODUCTS|Состав заказа)$/iu;
 const pause=ms=>new Promise(resolve=>setTimeout(resolve,ms));
 
@@ -65,14 +67,14 @@ export function orderReferences(lead){
 export function normalizeLead(lead,{compositionOf,stages=new Map()}={}){
  if(!Number.isSafeInteger(lead.id)||lead.id<=0||!Number.isSafeInteger(lead.created_at)||lead.created_at<=0)throw Error('SALES_REPORT_INVALID_LEAD');
  const composition=compositionOf(lead);
- const fields=(lead.custom_fields_values||[]).filter(field=>paymentName.test(String(field.field_name||''))||paymentName.test(String(field.field_code||''))).map(field=>({id:field.field_id,name:field.field_name||null,code:field.field_code||null,type:field.field_type||null,values:(field.values||[]).map(value=>({value:safeValue(value.value),...(Number.isSafeInteger(value.enum_id)?{enumId:value.enum_id}:{})})).filter(value=>value.value!==null)}));
+ const fields=(lead.custom_fields_values||[]).filter(field=>reportFieldName(field.field_name)||reportFieldName(field.field_code)).map(field=>({id:field.field_id,name:field.field_name||null,code:field.field_code||null,type:field.field_type||null,values:(field.values||[]).map(value=>({value:safeValue(value.value),...(Number.isSafeInteger(value.enum_id)?{enumId:value.enum_id}:{})})).filter(value=>value.value!==null)}));
  return {id:lead.id,createdAt:lead.created_at,closedAt:Number.isSafeInteger(lead.closed_at)&&lead.closed_at>0?lead.closed_at:null,pipelineId:lead.pipeline_id,statusId:lead.status_id,stageName:stages.get(lead.pipeline_id+':'+lead.status_id)||null,budget:typeof lead.price==='number'&&Number.isFinite(lead.price)?lead.price:null,composition:privateText(composition.composition),articleSource:composition.articleSource||null,productText:fieldValues(lead,/^PRODUCTS$/iu).join('\n'),sourceCompositionText:fieldValues(lead,/^Состав заказа$/iu).join('\n'),titleMachineHint:/снегострой|станоч|станок|триколор/iu.test(String(lead.name||'')),titleTestHint:/тестов|тестовая|тестовый|^test\b/iu.test(String(lead.name||'')),...orderReferences(lead),fields};
 }
 export function normalizePipeline(pipeline){
  return {id:pipeline.id,name:pipeline.name,isArchive:!!pipeline.is_archive,statuses:(pipeline._embedded?.statuses||[]).map(status=>({id:status.id,name:status.name,type:status.type??null,sort:status.sort??null}))};
 }
 export function normalizeField(field){
- const isRelevant=paymentName.test(String(field.name||''))||paymentName.test(String(field.code||''))||productName.test(String(field.name||''))||productName.test(String(field.code||''));
+ const isRelevant=reportFieldName(field.name)||reportFieldName(field.code)||productName.test(String(field.name||''))||productName.test(String(field.code||''));
  return {id:field.id,name:field.name,code:field.code||null,type:field.type||null,isRelevant,enums:isRelevant&&Array.isArray(field.enums)?field.enums.map(value=>({id:value.id,value:privateText(value.value),code:value.code||null})):null};
 }
 
