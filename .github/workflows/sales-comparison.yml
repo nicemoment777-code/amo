@@ -1,0 +1,44 @@
+name: Encrypted read-only sales comparison
+on:
+  workflow_dispatch:
+    inputs:
+      request:
+        description: Base64 request with dates and recipient RSA public key only
+        required: true
+        type: string
+permissions:
+  contents: read
+concurrency:
+  group: sales-comparison-export
+  cancel-in-progress: false
+jobs:
+  report:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+      - run: sudo apt-get update -qq && sudo apt-get install -y -qq sshpass
+      - name: Read CRM and retrieve encrypted owner report
+        env:
+          SSHPASS: ${{ secrets.VPS_SSH_PASSWORD }}
+          REPORT_HOST: ${{ secrets.VPS_SSH_HOST }}
+          REPORT_USER: ${{ secrets.VPS_SSH_USER }}
+          KNOWN_HOSTS: ${{ secrets.VPS_SSH_KNOWN_HOSTS }}
+          REPORT_REQUEST: ${{ inputs.request }}
+        shell: bash
+        run: |
+          set -Eeuo pipefail
+          umask 077
+          printf '%s\n' "$KNOWN_HOSTS" > known_hosts
+          printf '%s' "$REPORT_REQUEST" > sales-comparison-request.b64
+          opts=(-o StrictHostKeyChecking=yes -o UserKnownHostsFile=known_hosts -o ConnectTimeout=20)
+          sshpass -e scp "${opts[@]}" ops/sales-comparison-export.mjs "$REPORT_USER@$REPORT_HOST:/root/sales-comparison-export.mjs"
+          sshpass -e scp "${opts[@]}" sales-comparison-request.b64 "$REPORT_USER@$REPORT_HOST:/root/sales-comparison-request.b64"
+          sshpass -e ssh "${opts[@]}" "$REPORT_USER@$REPORT_HOST" 'node /root/sales-comparison-export.mjs /root/sales-comparison-request.b64'
+          sshpass -e scp "${opts[@]}" "$REPORT_USER@$REPORT_HOST:/root/sales-comparison-result.enc.json" report.enc.json
+      - uses: actions/upload-artifact@v4
+        with:
+          name: sales-comparison-encrypted
+          path: report.enc.json
+          retention-days: 1
+          if-no-files-found: error
