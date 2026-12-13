@@ -3,10 +3,10 @@
 import {readFile,writeFile,mkdir,chmod} from 'node:fs/promises';
 import {join} from 'node:path';
 import {pathToFileURL} from 'node:url';
-import {createPublicKey,publicEncrypt,randomBytes,createCipheriv,constants} from 'node:crypto';
+import {createPublicKey,publicEncrypt,randomBytes,createCipheriv,createHash,constants} from 'node:crypto';
 
 const ORIGIN='https://snegostroy.amocrm.ru';
-const paymentName=/^(?:оплачен[ао]?|оплачено|оплата|статус оплаты|сумма оплаты|сумма заказа|сумма товаров|стоимость заказа|стоимость товаров|стоимость доставки|итого|итоговая сумма|заказ оплачен|предоплата|доплата|сумма предоплаты|способ оплаты|тип оплаты|payment(?:[_ -](?:status|method|amount))?|paid|amount|total|quantity|количество(?: товара| товаров| станочков| станков| снегостроев)?)(?:\s*\([^)]*\))?$/iu;
+const paymentName=/^(?:оплачен[ао]?|оплачено|оплата|статус оплаты|сумма оплаты|сумма заказа|сумма товаров|стоимость заказа|стоимость товаров|стоимость доставки|итого|итоговая сумма|итоговая стоимость|заказ оплачен|предоплата|доплата|сумма предоплаты|способ оплаты|тип оплаты|метод оплаты|payment(?:[_ -](?:status|method|amount))?|paymentsystem|paid|amount|total|price|subtotal|delivery_price|discount|dyndiscount|quantity|количество(?: товара| товаров| станочков| станков| снегостроев)?)(?:\s*\([^)]*\))?$/iu;
 const productName=/^(?:PRODUCTS|Состав заказа)$/iu;
 const pause=ms=>new Promise(resolve=>setTimeout(resolve,ms));
 
@@ -24,7 +24,9 @@ export function validateRequest(value){
  if(key.asymmetricKeyType!=='rsa'||key.asymmetricKeyDetails?.modulusLength<3072)throw Error('SALES_REPORT_RSA3072_REQUIRED');
  const requestId=value.requestId||randomBytes(16).toString('hex');
  if(!/^[a-f0-9]{16,64}$/.test(requestId))throw Error('SALES_REPORT_INVALID_ID');
- return {ranges,requestId,recipientPublicKeyPem:key.export({type:'spki',format:'pem'})};
+ if(value.reuseSaved!==undefined&&typeof value.reuseSaved!=='boolean')throw Error('SALES_REPORT_INVALID_REUSE_FLAG');
+ if(value.reuseSaved===true&&!value.requestId)throw Error('SALES_REPORT_REUSE_REQUIRES_ID');
+ return {ranges,requestId,reuseSaved:value.reuseSaved===true,recipientPublicKeyPem:key.export({type:'spki',format:'pem'})};
 }
 
 export function encryptReport(value,publicKey){
@@ -46,17 +48,32 @@ function safeValue(value){
 function fieldValues(lead,pattern){
  return (lead.custom_fields_values||[]).filter(field=>pattern.test(String(field.field_name||''))||pattern.test(String(field.field_code||''))).flatMap(field=>field.values||[]).map(value=>value.value).filter(value=>typeof value==='string'||typeof value==='number').map(privateText);
 }
+export function orderReferences(lead){
+ const result=[],seen=new Set();
+ const kinds=new Map([['ORDERID','ORDERID'],['ID ЗАКАЗА','ID Заказа'],['TRANID','TRANID']]);
+ let paymentReferencePresent=false;
+ for(const field of lead.custom_fields_values||[]){
+  const names=[field.field_name,field.field_code].map(value=>String(value||'').trim().toUpperCase());
+  const kind=names.map(value=>kinds.get(value)).find(Boolean);
+  const values=(field.values||[]).map(value=>value.value).filter(value=>typeof value==='string'||typeof value==='number').map(value=>String(value).trim()).filter(Boolean);
+  if(names.includes('PAYMENTID')&&values.length)paymentReferencePresent=true;
+  if(!kind)continue;
+  for(const value of values){const hash=createHash('sha256').update(value).digest('hex'),key=kind+':'+hash;if(!seen.has(key)){seen.add(key);result.push({kind,hash});}}
+ }
+ return {orderReferenceHashes:result,paymentReferencePresent};
+}
 export function normalizeLead(lead,{compositionOf,stages=new Map()}={}){
  if(!Number.isSafeInteger(lead.id)||lead.id<=0||!Number.isSafeInteger(lead.created_at)||lead.created_at<=0)throw Error('SALES_REPORT_INVALID_LEAD');
  const composition=compositionOf(lead);
  const fields=(lead.custom_fields_values||[]).filter(field=>paymentName.test(String(field.field_name||''))||paymentName.test(String(field.field_code||''))).map(field=>({id:field.field_id,name:field.field_name||null,code:field.field_code||null,type:field.field_type||null,values:(field.values||[]).map(value=>({value:safeValue(value.value),...(Number.isSafeInteger(value.enum_id)?{enumId:value.enum_id}:{})})).filter(value=>value.value!==null)}));
- return {id:lead.id,createdAt:lead.created_at,closedAt:Number.isSafeInteger(lead.closed_at)&&lead.closed_at>0?lead.closed_at:null,pipelineId:lead.pipeline_id,statusId:lead.status_id,stageName:stages.get(lead.status_id)||null,budget:typeof lead.price==='number'&&Number.isFinite(lead.price)?lead.price:null,composition:privateText(composition.composition),articleSource:composition.articleSource||null,productText:fieldValues(lead,/^PRODUCTS$/iu).join('\n'),sourceCompositionText:fieldValues(lead,/^Состав заказа$/iu).join('\n'),titleMachineHint:/снегострой|станоч|станок|триколор/iu.test(String(lead.name||'')),titleTestHint:/тестов|тестовая|тестовый|^test\b/iu.test(String(lead.name||'')),fields};
+ return {id:lead.id,createdAt:lead.created_at,closedAt:Number.isSafeInteger(lead.closed_at)&&lead.closed_at>0?lead.closed_at:null,pipelineId:lead.pipeline_id,statusId:lead.status_id,stageName:stages.get(lead.pipeline_id+':'+lead.status_id)||null,budget:typeof lead.price==='number'&&Number.isFinite(lead.price)?lead.price:null,composition:privateText(composition.composition),articleSource:composition.articleSource||null,productText:fieldValues(lead,/^PRODUCTS$/iu).join('\n'),sourceCompositionText:fieldValues(lead,/^Состав заказа$/iu).join('\n'),titleMachineHint:/снегострой|станоч|станок|триколор/iu.test(String(lead.name||'')),titleTestHint:/тестов|тестовая|тестовый|^test\b/iu.test(String(lead.name||'')),...orderReferences(lead),fields};
 }
 export function normalizePipeline(pipeline){
  return {id:pipeline.id,name:pipeline.name,isArchive:!!pipeline.is_archive,statuses:(pipeline._embedded?.statuses||[]).map(status=>({id:status.id,name:status.name,type:status.type??null,sort:status.sort??null}))};
 }
 export function normalizeField(field){
- return {id:field.id,name:field.name,code:field.code||null,type:field.type||null,isRelevant:paymentName.test(String(field.name||''))||paymentName.test(String(field.code||''))||productName.test(String(field.name||''))||productName.test(String(field.code||'')),enums:Array.isArray(field.enums)?field.enums.map(value=>({id:value.id,value:privateText(value.value),code:value.code||null})):null};
+ const isRelevant=paymentName.test(String(field.name||''))||paymentName.test(String(field.code||''))||productName.test(String(field.name||''))||productName.test(String(field.code||''));
+ return {id:field.id,name:field.name,code:field.code||null,type:field.type||null,isRelevant,enums:isRelevant&&Array.isArray(field.enums)?field.enums.map(value=>({id:value.id,value:privateText(value.value),code:value.code||null})):null};
 }
 
 export function createReadClient({fetcher=fetch,readCredentials=()=>readFile('/var/lib/amo/amocrm.json','utf8').then(JSON.parse),wait=pause,now=Date.now,spacingMs=450}={}){
@@ -98,23 +115,42 @@ export function createReadClient({fetcher=fetch,readCredentials=()=>readFile('/v
 }
 
 export async function runExport(request,{client=createReadClient(),compositionOf,folder='/var/lib/amo/private/sales-reports'}={}){
- const config=validateRequest(request),directory=join(folder,config.requestId);await mkdir(directory,{recursive:true,mode:0o700});await chmod(directory,0o700);
+ const config=validateRequest(request),directory=join(folder,config.requestId);
+ if(!config.reuseSaved){await mkdir(directory,{recursive:true,mode:0o700});await chmod(directory,0o700);}
  const save=async(name,value)=>{const file=join(directory,name);await writeFile(file,JSON.stringify(value),{mode:0o600});await chmod(file,0o600);};
- const account=await client.get('/api/v4/account');
- const pipelinesRaw=await client.collection('/api/v4/leads/pipelines','pipelines',{maxPages:40});
- for(let index=0;index<pipelinesRaw.length;index++)if(!Array.isArray(pipelinesRaw[index]._embedded?.statuses))pipelinesRaw[index]=await client.get('/api/v4/leads/pipelines/'+pipelinesRaw[index].id);
- const fieldsRaw=await client.collection('/api/v4/leads/custom_fields','custom_fields',{maxPages:40});
- await save('raw-metadata.json',{account,pipelines:pipelinesRaw,fields:fieldsRaw});
- const pipelines=pipelinesRaw.map(normalizePipeline),stages=new Map(pipelines.flatMap(pipeline=>pipeline.statuses.map(status=>[status.id,status.name]))),years={};
+ let account,pipelinesRaw,fieldsRaw;const savedRaw=new Map();
+ if(config.reuseSaved){
+  try{
+   const previous=JSON.parse(await readFile(join(directory,'normalized-report.json'),'utf8'));
+   const rangeSignature=ranges=>JSON.stringify([...ranges].sort((a,b)=>a.year-b.year).map(({year,from,to})=>({year,from,to})));
+   if(previous.requestId!==config.requestId||rangeSignature(previous.ranges)!==rangeSignature(config.ranges))throw Error('SALES_REPORT_SAVED_RANGE_MISMATCH');
+   const metadata=JSON.parse(await readFile(join(directory,'raw-metadata.json'),'utf8'));
+   if(!metadata.account||!Array.isArray(metadata.pipelines)||!Array.isArray(metadata.fields))throw Error('SALES_REPORT_INVALID_SAVED_DATA');
+   ({account,pipelines:pipelinesRaw,fields:fieldsRaw}=metadata);
+   // Load and validate both years before replacing any derived result. No API fallback is allowed.
+   for(const range of config.ranges){
+    const raw=JSON.parse(await readFile(join(directory,'raw-leads-'+range.year+'.json'),'utf8'));
+    if(!Array.isArray(raw)||raw.some(lead=>!Number.isSafeInteger(lead.id)||!Number.isSafeInteger(lead.created_at)||lead.created_at<=0)||new Set(raw.map(lead=>lead.id)).size!==raw.length)throw Error('SALES_REPORT_INVALID_SAVED_DATA');
+    savedRaw.set(range.year,raw);
+   }
+  }catch(error){throw Error(/^SALES_REPORT_[A-Z0-9_]+$/.test(error.message||'')?error.message:'SALES_REPORT_SAVED_DATA_UNAVAILABLE');}
+ }else{
+  account=await client.get('/api/v4/account');
+  pipelinesRaw=await client.collection('/api/v4/leads/pipelines','pipelines',{maxPages:40});
+  for(let index=0;index<pipelinesRaw.length;index++)if(!Array.isArray(pipelinesRaw[index]._embedded?.statuses))pipelinesRaw[index]=await client.get('/api/v4/leads/pipelines/'+pipelinesRaw[index].id);
+  fieldsRaw=await client.collection('/api/v4/leads/custom_fields','custom_fields',{maxPages:40});
+  await save('raw-metadata.json',{account,pipelines:pipelinesRaw,fields:fieldsRaw});
+ }
+ const pipelines=pipelinesRaw.map(normalizePipeline),stages=new Map(pipelines.flatMap(pipeline=>pipeline.statuses.map(status=>[pipeline.id+':'+status.id,status.name]))),years={};
  for(const range of config.ranges){
   const params=new URLSearchParams({'filter[created_at][from]':String(range.from),'filter[created_at][to]':String(range.to),'order[created_at]':'asc'});
-  const raw=await client.collection('/api/v4/leads?'+params,'leads');await save('raw-leads-'+range.year+'.json',raw);
+  const raw=config.reuseSaved?savedRaw.get(range.year):await client.collection('/api/v4/leads?'+params,'leads');if(!config.reuseSaved)await save('raw-leads-'+range.year+'.json',raw);
   const included=raw.filter(lead=>Number.isSafeInteger(lead.created_at)&&lead.created_at>=range.from&&lead.created_at<=range.to);
   const items=included.map(lead=>normalizeLead(lead,{compositionOf,stages}));
   if(items.some(item=>item.createdAt<range.from||item.createdAt>range.to)||new Set(items.map(item=>item.id)).size!==items.length)throw Error('SALES_REPORT_RANGE_VALIDATION_FAILED');
   years[String(range.year)]={items,diagnostics:{outOfRangeSkipped:raw.length-included.length}};
  }
- const payload={generatedAt:new Date().toISOString(),requestId:config.requestId,ranges:config.ranges,account:{currency:account.currency??account.currency_code??null,currencySymbol:account.currency_symbol??null},pipelines,fieldMetadata:fieldsRaw.map(normalizeField),years};
+ const payload={generatedAt:new Date().toISOString(),normalizationVersion:2,reusedSaved:config.reuseSaved,requestId:config.requestId,ranges:config.ranges,account:{currency:account.currency??account.currency_code??null,currencySymbol:account.currency_symbol??null},pipelines,fieldMetadata:fieldsRaw.map(normalizeField),years};
  await save('normalized-report.json',payload);const encrypted=encryptReport(payload,config.recipientPublicKeyPem);await save('report.enc.json',encrypted);return {encrypted,directory};
 }
 
@@ -126,4 +162,4 @@ async function main(){
  await writeFile('/root/sales-comparison-result.enc.json',JSON.stringify(result.encrypted),{mode:0o600});
  console.log('SALES_REPORT_ENCRYPTED_READY');
 }
-if(process.argv[1]&&import.meta.url===pathToFileURL(process.argv[1]).href)main().catch(()=>{console.error('SALES_REPORT_FAILED_NO_PLAINTEXT_OUTPUT');process.exitCode=1;});
+if(process.argv[1]&&import.meta.url===pathToFileURL(process.argv[1]).href)main().catch(error=>{console.error(/^SALES_REPORT_[A-Z0-9_]+$/.test(error.message||'')?error.message:'SALES_REPORT_FAILED_NO_PLAINTEXT_OUTPUT');process.exitCode=1;});
