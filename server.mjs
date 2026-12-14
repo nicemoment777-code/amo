@@ -32,5 +32,5 @@ checkShipped();const shippedTimer=setInterval(checkShipped,CRM_POLL_MS);shippedT
 const crmPrintTimer=setInterval(()=>{crmPrintSync.run().catch(()=>console.error('Не удалось сохранить синхронизацию этапа печати'));},15000);crmPrintTimer.unref();
 const refreshTimer = setInterval(() => { amocrm.refreshDue().catch(() => {}); }, 60000);
 refreshTimer.unref();
-const server = createApp({sync, auth, webhookSecret: process.env.CDEK_WEBHOOK_SECRET, amocrm, printAgentHash: process.env.PRINT_AGENT_TOKEN_HASH, labelHosts, printDevices, browserControl,browserPrinting,browserDispatch,crmPrintSync,printingMode:'module'});
+const server = createApp({sync, auth, webhookSecret: process.env.CDEK_WEBHOOK_SECRET, amocrm, printAgentHash: process.env.PRINT_AGENT_TOKEN_HASH, labelHosts, printDevices, browserControl,browserPrinting,browserDispatch,crmPrintSync,printingMode:'module',stationHash:'30876d619cfaa520d34639e50b59215ab76909504bb6808890f3796118bfb077'});
 server.listen(port, '127.0.0.1', () => { console.log(`CDEK dashboard: http://127.0.0.1:${port}`); sync.start(); });
